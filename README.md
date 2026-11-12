@@ -58,6 +58,39 @@ npm start              # 单进程同时提供页面和 API，默认 http://127.
 
 例：`{tag:task=untagged|snake}/{date:YYYYMMDD}/episode_{seq:6}{ext}`
 
+## EGO 批次改名 skill（发布交付版）
+
+[`skills/ego-batch-rename-for-OSS/`](skills/ego-batch-rename-for-OSS/) 是一套面向 EGO 数采批次的改名与验收流程：既可以直接在仓库里跑脚本，也可以把目录整体复制到 `~/.workbuddy/skills/` 作为 WorkBuddy 用户级 skill 使用。它执行的是**对客交付的命名规范**，与平台内置的「规范化命名」（snake_case / Episode 序号等通用规则）不是同一套规则。
+
+命名规则表、切片联动、客户上传规范与验收红线、操作纪律，与本地文件夹版 `ego-batch-rename` 逐条一致；唯一替换的是执行层：本地 `os.rename` → 平台 `POST /api/buckets/{bucket}/publish`，逐文件 `{source, target}` **复制到新的交付目录**并按规范命名。**源对象一律保留**，所以这里不用 `/api/rename`（那个接口成功后会删除原对象）。
+
+从仓库根目录运行：
+
+```bash
+S=skills/ego-batch-rename-for-OSS/scripts/ego_oss_rename.py
+BASE=http://127.0.0.1:8787          # 演示实例用 8788
+
+# 1) 只读体检 / 只读生成改名清单（计划 JSON 只落 /tmp，不写进 bucket）
+python3 $S check --base $BASE --bucket <bucket> --prefix raw/202609241050-test/
+python3 $S plan  --base $BASE --bucket <bucket> --prefix raw/202609241050-test/ \
+                 --delivery-prefix delivery/20261112-1630/ --out /tmp/ego-plan.json
+
+# 2) 把清单交人确认后再执行；--verify 会在发布后复检交付目录
+python3 $S publish --plan /tmp/ego-plan.json --apply --verify
+```
+
+`check` / `plan` 只读；`publish` 必须带 `--apply`，提交前会重列源对象比对 digest、检查目标重名和交付目录同名。设置了 `APP_PASSWORD` 时加 `--password`（或 `OES_PASSWORD`）。完整规则、常见坑与只读验收说明见 [SKILL.md](skills/ego-batch-rename-for-OSS/SKILL.md)。
+
+端到端自测只在 `OSS_DEMO=1` 的演示实例上跑，不会访问真实阿里云：
+
+```bash
+python3 skills/ego-batch-rename-for-OSS/tests/e2e_test.py --base http://127.0.0.1:8788
+```
+
+它会构造切片、pts 联动、单段 / 多段 wrist、exo 定序、孤儿 pts 等用例，跑完 `check → plan → publish → verify`，断言改名符合规则、发布 `failed=0`、源对象不变，并覆盖计划过期、交付目录同名、段号错配等拦截场景。
+
+> 边界：左右眼帧数差、首帧时间一致性、序列号一致性、拷贝截断这类**内容级**验收，OSS 侧不下载大文件、不会自动做；需要时把对象下载到本地再跑本地版 skill 的 `check_naming.py`。
+
 ## 需要知道的行为
 
 - OSS 没有原地重命名。这里的重命名是**复制到新 key，成功后删除原对象**；目标已存在时拒绝，不会覆盖。超过 1 GB 的对象走分片复制并重新写入标签。归档类型的对象需要先解冻。
