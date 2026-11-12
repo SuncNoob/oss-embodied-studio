@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { LINK_EXPIRY_MAX, PublishError, normalizeDeliveryPrefix, planPublish, publishPairs } from '../shared/delivery';
+import { GENERATED_DIR, LINK_EXPIRY_MAX, PublishError, foldersToList, normalizeDeliveryPrefix, planPublish, publishPairs } from '../shared/delivery';
 import type { PublishItem } from '../shared/delivery';
 import { renderDeliveryPage } from '../shared/delivery-page';
 import { invalidKeyReason } from '../shared/rules';
@@ -147,7 +147,6 @@ interface Delivery {
   zip?: { key: string; size: number; at: string };
 }
 
-const GENERATED = /(^|\/)_download\//;
 const dirName = (prefix: string) => prefix.replace(/\/$/, '').split('/').pop()!;
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
 
@@ -160,12 +159,11 @@ export async function startPublish(bucket: string, rawPrefix: string, items: Pub
   if (!prefix) throw new AppError('交付目录无效');
   const plan = planPublish(items);
   const contents = new Map<string, string[]>();
-  let count = plan.length;
-  for (const { source } of plan) {
-    if (!source.endsWith('/') || contents.has(source)) continue;
+  let count = 0;
+  for (const folder of foldersToList(plan)) {
     // 交付目录里生成的下载页和 zip 不再作为交付内容复制
-    const keys = (await listAllKeys(bucket, source, limit - count)).filter((key) => !GENERATED.test(key));
-    contents.set(source, keys);
+    const keys = (await listAllKeys(bucket, folder, limit - count)).filter((key) => !GENERATED_DIR.test(key));
+    contents.set(folder, keys);
     count += keys.length;
   }
   let pairs: Pair[];
@@ -175,7 +173,7 @@ export async function startPublish(bucket: string, rawPrefix: string, items: Pub
     if (err instanceof PublishError) throw new AppError(err.message);
     throw err;
   }
-  if (pairs.length === 0) throw new AppError('所选文件夹是空的');
+  if (pairs.length === 0) throw new AppError('没有要发布的文件');
   if (pairs.length > limit) throw new AppError(`一次最多发布 ${limit.toLocaleString()} 个文件`);
   for (const { to } of pairs) {
     const reason = invalidKeyReason(to);

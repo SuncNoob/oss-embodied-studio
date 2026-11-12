@@ -29,8 +29,13 @@ export function commonDir(keys: string[]): string {
 export interface PublishItem {
   /** 文件的 key，或以 / 结尾的文件夹 */
   source: string;
-  /** 在交付目录里的相对路径，文件夹不带结尾的 /。不填就保留去掉共同目录后的原路径 */
+  /**
+   * 在交付目录里的相对路径，文件夹不带结尾的 /。
+   * 不填时：在另一个选中的文件夹里面，就跟着那个文件夹走；否则保留去掉共同目录后的原路径。
+   */
   target?: string;
+  /** 不发布这一项（用来从选中的文件夹里去掉某个文件或子文件夹） */
+  exclude?: boolean;
 }
 
 export interface PublishPlanItem {
@@ -39,8 +44,12 @@ export interface PublishPlanItem {
   target: string;
   /** 不改名时的相对路径 */
   original: string;
+  exclude?: boolean;
   problem?: string;
 }
+
+/** 交付目录里生成的下载页和 zip 放在这里，不作为交付内容 */
+export const GENERATED_DIR = /(^|\/)_download\//;
 
 /**
  * 交付时要去掉的共同目录。文件夹按它自己的路径参与计算，
@@ -59,41 +68,88 @@ export function normalizeTarget(input: string): string | null {
   return parts.join('/');
 }
 
+/** 包含它的各级文件夹，最近的在前：`a/b/c.mp4` → `a/b/`、`a/` */
+function ancestorFolders(source: string): string[] {
+  const out: string[] = [];
+  for (let i = source.lastIndexOf('/', source.length - 2); i >= 0; i = source.lastIndexOf('/', i - 1)) out.push(source.slice(0, i + 1));
+  return out;
+}
+
 /**
- * 每个选中项在交付目录里的相对路径。两个文件得到同一个路径时标成有问题；
+ * 每一项在交付目录里的相对路径。两个文件得到同一个路径时标成有问题；
  * 文件夹展开后才知道会不会重名，由服务端在发布前检查。
  */
 export function planPublish(items: PublishItem[]): PublishPlanItem[] {
   const base = deliveryBase(items.map((i) => i.source));
+  const bySource = new Map(items.map((i) => [i.source, i]));
+  const original = (source: string) => source.slice(base.length).replace(/\/$/, '');
+  const targets = new Map<string, string | null>();
+  /** null：这一项自己写的路径无效 */
+  const targetOf = (item: PublishItem): string | null => {
+    const known = targets.get(item.source);
+    if (known !== undefined) return known;
+    let target: string | null;
+    if (item.target !== undefined) {
+      target = normalizeTarget(item.target);
+    } else {
+      const parent = ancestorFolders(item.source)
+        .map((folder) => bySource.get(folder))
+        .find((p) => p && !p.exclude);
+      const up = parent ? targetOf(parent) : null;
+      target = parent && up !== null ? `${up}/${item.source.slice(parent.source.length).replace(/\/$/, '')}` : original(item.source);
+    }
+    targets.set(item.source, target);
+    return target;
+  };
   const plan = items.map((item): PublishPlanItem => {
-    const original = item.source.slice(base.length).replace(/\/$/, '');
-    const raw = item.target ?? original;
-    const target = normalizeTarget(raw);
-    return target === null ? { source: item.source, target: raw, original, problem: '路径无效' } : { source: item.source, target, original };
+    const result = { source: item.source, original: original(item.source) };
+    if (item.exclude) return { ...result, target: result.original, exclude: true };
+    const target = targetOf(item);
+    return target === null ? { ...result, target: item.target ?? '', problem: '路径无效' } : { ...result, target };
   });
+  const isFile = (p: PublishPlanItem) => !p.problem && !p.exclude && !p.source.endsWith('/');
   const files = new Map<string, number>();
-  for (const p of plan) if (!p.problem && !p.source.endsWith('/')) files.set(p.target, (files.get(p.target) ?? 0) + 1);
-  for (const p of plan) if (!p.problem && !p.source.endsWith('/') && files.get(p.target)! > 1) p.problem = '和另一个文件重名';
+  for (const p of plan) if (isFile(p)) files.set(p.target, (files.get(p.target) ?? 0) + 1);
+  for (const p of plan) if (isFile(p) && files.get(p.target)! > 1) p.problem = '和另一个文件重名';
   return plan;
+}
+
+/** 需要列出内容的文件夹：不在别的选中文件夹里面的那些，里面的项都从它的内容里来 */
+export function foldersToList(plan: PublishPlanItem[]): string[] {
+  const folders = new Set(plan.filter((p) => p.source.endsWith('/')).map((p) => p.source));
+  return [...folders].filter((folder) => !ancestorFolders(folder).some((a) => folders.has(a)));
 }
 
 export class PublishError extends Error {}
 
 /**
- * 展开成"从哪复制到哪"的清单。contents 是每个选中文件夹里的全部文件。
- * 两个不同的源得到同一个目标时抛出 PublishError；同一个文件被选中两次（单独选了，又在选中的文件夹里）只复制一次。
+ * 展开成"从哪复制到哪"的清单。contents 是 foldersToList 里每个文件夹的全部文件。
+ * 每个文件由包含它的最具体的一项决定：自己那一项，否则最近的上级文件夹；那一项是 exclude 就不发布。
+ * 两个不同的源得到同一个目标时抛出 PublishError。
  */
 export function publishPairs(plan: PublishPlanItem[], prefix: string, contents: Map<string, string[]>): { from: string; to: string }[] {
-  const sourceOf = new Map<string, string>();
-  const add = (from: string, to: string) => {
-    const other = sourceOf.get(to);
-    if (other !== undefined && other !== from) throw new PublishError(`${other} 和 ${from} 都会发布成 ${to}`);
-    sourceOf.set(to, from);
-  };
+  const items = new Map<string, PublishPlanItem>();
   for (const p of plan) {
     if (p.problem) throw new PublishError(`${p.source}：${p.problem}`);
-    if (!p.source.endsWith('/')) add(p.source, prefix + p.target);
-    else for (const key of contents.get(p.source) ?? []) add(key, `${prefix}${p.target}/${key.slice(p.source.length)}`);
+    items.set(p.source, p);
+  }
+  const sourceOf = new Map<string, string>();
+  const place = (key: string) => {
+    const own = items.get(key);
+    const item =
+      own ??
+      ancestorFolders(key)
+        .map((folder) => items.get(folder))
+        .find(Boolean);
+    if (!item || item.exclude) return;
+    const to = own ? prefix + item.target : `${prefix}${item.target}/${key.slice(item.source.length)}`;
+    const other = sourceOf.get(to);
+    if (other !== undefined && other !== key) throw new PublishError(`${other} 和 ${key} 都会发布成 ${to}`);
+    sourceOf.set(to, key);
+  };
+  for (const p of plan) {
+    if (!p.source.endsWith('/')) place(p.source);
+    else for (const key of contents.get(p.source) ?? []) place(key);
   }
   return [...sourceOf].map(([to, from]) => ({ from, to }));
 }

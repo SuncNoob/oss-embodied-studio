@@ -1,13 +1,18 @@
-import { ArrowLeft, ArrowRight, Check, Copy, Download, File, FileArchive, Folder, Link2, Loader2, PackageCheck, Send, Undo2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { LINK_EXPIRY_MAX, LINK_EXPIRY_OPTIONS, defaultDeliveryPrefix, normalizeDeliveryPrefix, planPublish } from '../../shared/delivery';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Download, File, FileArchive, Folder, Link2, Loader2, PackageCheck, Send, Undo2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { GENERATED_DIR, LINK_EXPIRY_MAX, LINK_EXPIRY_OPTIONS, defaultDeliveryPrefix, normalizeDeliveryPrefix } from '../../shared/delivery';
+import { buildTree, resolveTree, toggleInclude } from '../../shared/publish-tree';
+import type { TreeNode, TreeState } from '../../shared/publish-tree';
 import type { DeliveryLink, DeliveryLinks as Links, DeliverySummary, JobState, ObjectItem } from '../../shared/types';
 import { api, waitForJob } from './api';
 import { copyText, cx, formatSize, formatTime } from './lib';
-import { Button, IconButton, Input, Label, Modal, Segmented } from './ui';
+import { Button, Checkbox, IconButton, Input, Label, Modal, Segmented } from './ui';
 
-/** 可以逐个改名的条目数；选得更多时其余的按原路径发布 */
-const EDITABLE = 200;
+/** 选中的文件夹里最多列出这么多文件；更多的不显示，跟着所在的文件夹按原名发布 */
+const MAX_LISTED = 5000;
+const ROW_HEIGHT = 38;
+const VISIBLE_ROWS = 8;
 
 /** 演示模式返回的是本服务的相对地址，交出去之前补成完整 URL */
 const absolute = (url: string) => new URL(url, window.location.origin).toString();
@@ -179,6 +184,48 @@ export function DeliveryLinks({ id, prefix }: { id: string; prefix: string }) {
   );
 }
 
+type Listed = { contents: Map<string, { key: string; size: number }[]>; loading: boolean; truncated: boolean; error: string };
+
+/** 列出选中文件夹里的全部文件，发布前可以逐个取消或改名 */
+function useFolderContents(bucket: string, folders: string[]): Listed {
+  const [listed, setListed] = useState<Listed>({ contents: new Map(), loading: folders.length > 0, truncated: false, error: '' });
+  useEffect(() => {
+    let live = true;
+    const contents: Listed['contents'] = new Map();
+    let count = 0;
+    let truncated = false;
+    const load = async () => {
+      for (const folder of folders) {
+        const files: { key: string; size: number }[] = [];
+        contents.set(folder, files);
+        let token: string | undefined;
+        do {
+          const page = await api.list(bucket, { prefix: folder, recursive: true, limit: MAX_LISTED, token });
+          for (const o of page.objects) {
+            if (GENERATED_DIR.test(o.key)) continue;
+            if (count >= MAX_LISTED) {
+              truncated = true;
+              break;
+            }
+            files.push({ key: o.key, size: o.size });
+            count++;
+          }
+          token = page.nextToken ?? undefined;
+        } while (token && !truncated && live);
+        if (truncated || !live) break;
+      }
+    };
+    load().then(
+      () => live && setListed({ contents, loading: false, truncated, error: '' }),
+      (err: Error) => live && setListed({ contents, loading: false, truncated: true, error: err.message }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [bucket, folders]);
+  return listed;
+}
+
 export function PublishDialog({
   bucket,
   items,
@@ -193,36 +240,58 @@ export function PublishDialog({
   const [input, setInput] = useState(() => defaultDeliveryPrefix());
   const [job, setJob] = useState<JobState | null>(null);
   const [error, setError] = useState('');
+  const [state, setState] = useState<TreeState>({ renames: {}, include: {} });
+  /** 收起的文件夹 */
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-  /** 改过名字的条目：源 → 在交付目录里的新路径 */
-  const [renames, setRenames] = useState<Record<string, string>>({});
-
+  const listed = useFolderContents(bucket, folders);
   const prefix = normalizeDeliveryPrefix(input);
-  const plan = useMemo(
-    () => planPublish([...folders, ...items.map((i) => i.key)].map((source) => ({ source, target: renames[source] }))),
-    [items, folders, renames],
+  const tree = useMemo(
+    () => buildTree([...folders.map((source) => ({ source, size: 0 })), ...items.map((i) => ({ source: i.key, size: i.size }))], listed.contents),
+    [items, folders, listed.contents],
   );
-  const invalid = plan.some((p) => p.problem);
-  const totalSize = useMemo(() => items.reduce((n, i) => n + i.size, 0), [items]);
+  const resolved = useMemo(() => resolveTree(tree, state), [tree, state]);
+  const visible = useMemo(() => {
+    const out: TreeNode[] = [];
+    const walk = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        out.push(node);
+        if (!closed.has(node.source)) walk(node.children);
+      }
+    };
+    walk(tree);
+    return out;
+  }, [tree, closed]);
+  const problems = useMemo(() => [...resolved.rows.values()].filter((r) => r.problem), [resolved]);
   const running = job?.status === 'running';
+  const locked = job !== null;
+  /** 文件夹里的文件都列出来了，数量和大小才是准的 */
+  const exact = !listed.loading && !listed.truncated;
+  const blocked = !prefix || problems.length > 0 || listed.loading || resolved.items.length === 0;
 
-  const rename = (source: string, target: string | null) =>
-    setRenames((prev) => {
-      const next = { ...prev };
-      if (target === null) delete next[source];
-      else next[source] = target;
+  const virtualizer = useVirtualizer({ count: visible.length, getScrollElement: () => scrollRef.current, estimateSize: () => ROW_HEIGHT, overscan: 10 });
+
+  const rename = (node: TreeNode, name: string | null) =>
+    setState((prev) => {
+      const renames = { ...prev.renames };
+      if (name === null || name === node.name) delete renames[node.source];
+      else renames[node.source] = name;
+      return { ...prev, renames };
+    });
+  const toggleOpen = (source: string) =>
+    setClosed((prev) => {
+      const next = new Set(prev);
+      if (next.has(source)) next.delete(source);
+      else next.add(source);
       return next;
     });
 
   const submit = async () => {
-    if (!prefix || invalid) return;
+    if (blocked) return;
     setError('');
     try {
-      const started = await api.publish(
-        bucket,
-        prefix,
-        plan.map((p) => (p.target === p.original ? { source: p.source } : { source: p.source, target: p.target })),
-      );
+      const started = await api.publish(bucket, prefix, resolved.items);
       setJob(started);
       setJob(await waitForJob(started, setJob));
       window.dispatchEvent(new Event('oes:refresh'));
@@ -248,15 +317,16 @@ export function PublishDialog({
   return (
     <Modal
       title="发布交付"
+      width="max-w-2xl"
       onClose={onClose}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             {job ? '关闭' : '取消'}
           </Button>
-          <Button variant="primary" disabled={!prefix || invalid || running || job !== null} onClick={() => void submit()}>
+          <Button variant="primary" disabled={blocked || running || locked} onClick={() => void submit()}>
             {running ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            {running ? `${job.done} / ${job.total}` : folders.length > 0 ? '发布' : `发布 ${items.length.toLocaleString()} 个文件`}
+            {running ? `${job.done} / ${job.total}` : exact ? `发布 ${resolved.files.toLocaleString()} 个文件` : '发布'}
           </Button>
         </>
       }
@@ -266,46 +336,92 @@ export function PublishDialog({
           <Label>交付目录</Label>
           <div className="flex items-center gap-1.5">
             <span className="shrink-0 font-mono text-xs text-faint">{bucket}/</span>
-            <Input mono aria-label="交付目录" value={input} disabled={job !== null} onChange={(e) => setInput(e.target.value)} />
+            <Input mono aria-label="交付目录" value={input} disabled={locked} onChange={(e) => setInput(e.target.value)} />
           </div>
           <p className="mt-1.5 text-xs text-faint">
-            复制到交付目录，原文件保留{folders.length === 0 && ` · ${formatSize(totalSize)}`}
+            复制到交付目录，原文件保留{exact && ` · ${formatSize(resolved.size)}`}
           </p>
         </section>
         <section>
-          <Label>发布后的名字</Label>
-          <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-line bg-bg p-1.5">
-            {plan.slice(0, EDITABLE).map((p) => {
-              const folder = p.source.endsWith('/');
-              const changed = renames[p.source] !== undefined && p.target !== p.original;
-              const Icon = folder ? Folder : File;
-              return (
-                <li key={p.source}>
-                  <div className="flex items-center gap-1.5">
-                    <Icon size={12} className="shrink-0 text-faint" />
-                    <span className="w-2/5 shrink-0 truncate font-mono text-[11px] text-dim" title={p.source}>
-                      {p.original}
-                      {folder && '/'}
-                    </span>
+          <Label>发布的内容和名字</Label>
+          <div
+            ref={scrollRef}
+            className="overflow-y-auto rounded-lg border border-line bg-bg"
+            style={{ height: Math.min(visible.length, VISIBLE_ROWS) * ROW_HEIGHT + 2 }}
+          >
+            <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualizer.getVirtualItems().map((v) => {
+                const node = visible[v.index]!;
+                const row = resolved.rows.get(node.source)!;
+                const Icon = node.folder ? Folder : File;
+                const open = !closed.has(node.source);
+                return (
+                  <div
+                    key={node.source}
+                    className="absolute inset-x-0 flex items-center gap-1.5 pr-1 pl-2"
+                    style={{ top: v.start, height: ROW_HEIGHT }}
+                  >
+                    <div className="flex w-[45%] shrink-0 items-center gap-1.5" style={{ paddingLeft: node.depth * 14 }}>
+                      {node.children.length > 0 ? (
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-label={`${open ? '收起' : '展开'} ${node.name}`}
+                          onClick={() => toggleOpen(node.source)}
+                          className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint hover:text-fg"
+                        >
+                          <ChevronDown size={12} className={cx('transition-transform', !open && '-rotate-90')} />
+                        </button>
+                      ) : (
+                        <span className="size-4 shrink-0" />
+                      )}
+                      <Checkbox
+                        label={`发布 ${node.name}`}
+                        checked={row.check === 'on'}
+                        indeterminate={row.check === 'mixed'}
+                        onChange={(checked) => !locked && setState((prev) => toggleInclude(prev, node.source, checked))}
+                      />
+                      <Icon size={12} className="shrink-0 text-faint" />
+                      <span className={cx('min-w-0 truncate font-mono text-[11px]', row.check === 'off' ? 'text-faint line-through' : 'text-dim')} title={node.source}>
+                        {node.name}
+                        {node.folder && '/'}
+                      </span>
+                    </div>
                     <ArrowRight size={11} className="shrink-0 text-faint" />
                     <Input
                       mono
-                      aria-label={`${p.original} 发布后的名字`}
-                      className={cx(p.problem ? 'border-danger' : changed && 'border-accent/60')}
-                      value={renames[p.source] ?? p.original}
-                      disabled={job !== null}
-                      onChange={(e) => rename(p.source, e.target.value)}
+                      aria-label={`${node.name} 发布后的名字`}
+                      title={row.problem ?? row.target}
+                      className={cx(row.problem ? 'border-danger!' : row.changed && row.check !== 'off' && 'border-accent/60!')}
+                      value={state.renames[node.source] ?? node.name}
+                      disabled={locked || row.check === 'off'}
+                      onChange={(e) => rename(node, e.target.value)}
                     />
-                    <IconButton label="恢复原名" className={cx('size-7 shrink-0', !changed && !p.problem && 'invisible')} onClick={() => rename(p.source, null)}>
+                    <IconButton label="恢复原名" className={cx('size-7 shrink-0', !row.changed && 'invisible')} onClick={() => rename(node, null)}>
                       <Undo2 size={12} />
                     </IconButton>
                   </div>
-                  {p.problem && <p className="mt-0.5 pl-[calc(40%+2.25rem)] text-[11px] text-danger">{p.problem}</p>}
-                </li>
-              );
-            })}
-            {plan.length > EDITABLE && <li className="px-1.5 py-1 text-[11px] text-faint">还有 {(plan.length - EDITABLE).toLocaleString()} 个按原路径发布</li>}
-          </ul>
+                );
+              })}
+            </div>
+          </div>
+          {listed.loading && (
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-faint">
+              <Loader2 size={11} className="animate-spin" />
+              正在列出文件夹里的文件
+            </p>
+          )}
+          {listed.error ? (
+            <p className="mt-1.5 text-xs text-warn">文件夹里的文件没有列全（{listed.error}），没列出的按原名发布</p>
+          ) : (
+            listed.truncated && <p className="mt-1.5 text-xs text-faint">只列出前 {MAX_LISTED.toLocaleString()} 个文件，其余的按原名发布</p>
+          )}
+          {problems.length > 0 && (
+            <p className="mt-1.5 text-xs text-danger">
+              {problems[0]!.target}：{problems[0]!.problem}
+              {problems.length > 1 && `，另有 ${problems.length - 1} 项有问题`}
+            </p>
+          )}
         </section>
         {running && (
           <div className="h-1 overflow-hidden rounded-full bg-raised">

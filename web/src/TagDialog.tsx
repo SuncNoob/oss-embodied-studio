@@ -123,7 +123,7 @@ export function TagDialog({
                       mono
                       aria-label="标签键"
                       placeholder="键"
-                      className={cx('w-2/5', problem && 'border-danger')}
+                      className={cx('w-2/5', problem && 'border-danger!')}
                       value={r.key}
                       onChange={(e) => update(r.id, { key: e.target.value })}
                     />
@@ -132,7 +132,7 @@ export function TagDialog({
                       aria-label="标签值"
                       placeholder="值"
                       list={preset?.values.length ? `oes-values-${r.id}` : undefined}
-                      className={cx(problem && 'border-danger')}
+                      className={cx(problem && 'border-danger!')}
                       value={r.value}
                       onChange={(e) => update(r.id, { value: e.target.value })}
                     />

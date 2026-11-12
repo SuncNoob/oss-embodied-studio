@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderDeliveryPage } from './delivery-page';
-import { PublishError, commonDir, deliveryBase, normalizeDeliveryPrefix, planPublish, publishPairs } from './delivery';
+import { GENERATED_DIR, PublishError, commonDir, deliveryBase, foldersToList, normalizeDeliveryPrefix, planPublish, publishPairs } from './delivery';
 import { compileFilter, globToRegex, parsePatterns } from './filters';
 import { BUILTIN_RULES, RuleError, planRename, splitName, toCase } from './rules';
 import type { RenameInput, RenameRule } from './rules';
@@ -176,6 +176,39 @@ describe('delivery', () => {
     // 单独选中的文件又在选中的文件夹里：只复制一次
     const twice = planPublish([{ source: 'a/d1/' }, { source: 'a/d1/1.mp4' }]);
     expect(publishPairs(twice, 'd/', new Map([['a/d1/', ['a/d1/1.mp4']]]))).toEqual([{ from: 'a/d1/1.mp4', to: 'd/d1/1.mp4' }]);
+  });
+
+  it('lets a more specific item rename or exclude part of a folder', () => {
+    const keys = ['raw/d1/cam/1.mp4', 'raw/d1/cam/2.mp4', 'raw/d1/imu/1.csv', 'raw/d1/notes.txt', 'raw/d1/_download/x.zip'];
+    const plan = planPublish([
+      { source: 'raw/d1/', target: 'kitchen' },
+      { source: 'raw/d1/cam/', target: 'kitchen/video' },
+      { source: 'raw/d1/cam/2.mp4', target: 'kitchen/video/second.mp4' },
+      { source: 'raw/d1/imu/', exclude: true },
+      { source: 'raw/d1/notes.txt' },
+    ]);
+    // 没写 target 的文件跟着它所在的文件夹走
+    expect(plan.at(-1)!.target).toBe('kitchen/notes.txt');
+    expect(foldersToList(plan)).toEqual(['raw/d1/']);
+    const pairs = publishPairs(plan, 'd/', new Map([['raw/d1/', keys.filter((k) => !GENERATED_DIR.test(k))]]));
+    expect(pairs.sort((a, b) => (a.to < b.to ? -1 : 1))).toEqual([
+      { from: 'raw/d1/notes.txt', to: 'd/kitchen/notes.txt' },
+      { from: 'raw/d1/cam/1.mp4', to: 'd/kitchen/video/1.mp4' },
+      { from: 'raw/d1/cam/2.mp4', to: 'd/kitchen/video/second.mp4' },
+    ]);
+  });
+
+  it('re-includes an item inside an excluded folder', () => {
+    const plan = planPublish([
+      { source: 'raw/d1/', exclude: true },
+      { source: 'raw/d1/cam/1.mp4', target: 'only.mp4' },
+      { source: 'raw/d1/imu/', target: 'imu' },
+    ]);
+    const pairs = publishPairs(plan, 'd/', new Map([['raw/d1/', ['raw/d1/cam/1.mp4', 'raw/d1/cam/2.mp4', 'raw/d1/imu/1.csv']]]));
+    expect(pairs).toEqual([
+      { from: 'raw/d1/cam/1.mp4', to: 'd/only.mp4' },
+      { from: 'raw/d1/imu/1.csv', to: 'd/imu/1.csv' },
+    ]);
   });
 });
 

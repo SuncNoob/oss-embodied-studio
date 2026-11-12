@@ -244,9 +244,14 @@ app.post('/api/buckets/:bucket/publish', async (c) => {
   const { prefix, items } = await c.req.json<{ prefix: string; items?: unknown }>();
   const valid = (i: unknown): i is PublishItem => {
     const item = i as Partial<PublishItem> | null;
-    return typeof item?.source === 'string' && item.source.length > 0 && (item.target === undefined || typeof item.target === 'string');
+    return (
+      typeof item?.source === 'string' &&
+      item.source.length > 0 &&
+      (item.target === undefined || typeof item.target === 'string') &&
+      (item.exclude === undefined || typeof item.exclude === 'boolean')
+    );
   };
-  if (!Array.isArray(items) || !items.every(valid)) throw new AppError('items 要写成 [{ source, target? }]');
+  if (!Array.isArray(items) || !items.every(valid)) throw new AppError('items 要写成 [{ source, target?, exclude? }]');
   if (items.length === 0) throw new AppError('没有选择文件');
   if (items.length > MAX_BATCH) throw new AppError(`一次最多处理 ${MAX_BATCH} 个文件`);
   return c.json(await startPublish(c.req.param('bucket'), String(prefix ?? ''), items, MAX_BATCH));
