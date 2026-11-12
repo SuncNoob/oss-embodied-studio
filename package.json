@@ -1,0 +1,40 @@
+{
+  "name": "oss-embodied-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "阿里云 OSS 具身智能数据标注平台：按 bucket 分 tab、批量标签、批量筛选、一键规范化命名",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"tsx watch --env-file-if-exists=.env server/index.ts\" \"vite\"",
+    "build": "vite build",
+    "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "demo": "OSS_DEMO=1 DATA_DIR=data/demo npm run dev"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.0",
+    "ali-oss": "^6.23.0",
+    "archiver": "^7.0.1",
+    "hono": "^4.13.0",
+    "tsx": "^4.20.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.0",
+    "@tanstack/react-virtual": "^3.13.0",
+    "@types/ali-oss": "^6.16.0",
+    "@types/archiver": "^6.0.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "concurrently": "^9.2.0",
+    "lucide-react": "^0.550.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwindcss": "^4.3.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0"
+  }
+}

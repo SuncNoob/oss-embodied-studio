@@ -1,0 +1,279 @@
+import { randomUUID } from 'node:crypto';
+import { LINK_EXPIRY_MAX, deliveryBase, deliveryTargets, normalizeDeliveryPrefix } from '../shared/delivery';
+import { renderDeliveryPage } from '../shared/delivery-page';
+import type { DeliveryLinks, DeliverySummary, JobState, JournalEntry } from '../shared/types';
+import { AppError, copyWorker, listAllKeys, pool, putGenerated, renameWorker, signLinks } from './oss';
+import { listJson, readJson, writeJson } from './store';
+import { packZip } from './zip';
+
+const jobs = new Map<string, JobState>();
+const JOB_TTL_MS = 60 * 60 * 1000;
+const MAX_ERRORS = 200;
+
+export function getJob(id: string): JobState | undefined {
+  return jobs.get(id);
+}
+
+function errorMessage(err: unknown): string {
+  const e = err as { code?: string; message?: string };
+  if (e.code === 'InvalidObjectState') return '归档类型的对象需要先解冻才能复制';
+  if (e.code === 'AccessDenied') return `没有权限：${e.message ?? ''}`;
+  return e.message || String(err);
+}
+
+/** 启动一个后台任务并立刻返回；前端轮询进度 */
+export function startJob<T>(
+  kind: JobState['kind'],
+  items: T[],
+  concurrency: number,
+  keyOf: (item: T) => string,
+  worker: (item: T) => Promise<void>,
+  finish?: (job: JobState, succeeded: T[]) => Promise<void>,
+): JobState {
+  const job: JobState = { id: randomUUID(), kind, status: 'running', total: items.length, done: 0, failed: 0, errors: [] };
+  jobs.set(job.id, job);
+  const succeeded: T[] = [];
+  void pool(items, concurrency, async (item) => {
+    try {
+      await worker(item);
+      succeeded.push(item);
+    } catch (err) {
+      job.failed++;
+      if (job.errors.length < MAX_ERRORS) job.errors.push({ key: keyOf(item), message: errorMessage(err) });
+    }
+    job.done++;
+  })
+    .then(() => finish?.(job, succeeded))
+    .catch((err) => {
+      job.errors.push({ key: '', message: errorMessage(err) });
+    })
+    .finally(() => {
+      job.status = 'done';
+      setTimeout(() => jobs.delete(job.id), JOB_TTL_MS).unref();
+    });
+  return job;
+}
+
+/** 不按条目并发的任务（打包 zip）：run 自己推进 job.done，出错时整个任务算失败 */
+function runJob(kind: JobState['kind'], total: number, run: (job: JobState) => Promise<void>): JobState {
+  const job: JobState = { id: randomUUID(), kind, status: 'running', total, done: 0, failed: 0, errors: [] };
+  jobs.set(job.id, job);
+  void run(job)
+    .catch((err) => {
+      job.failed = Math.max(1, job.total - job.done);
+      job.errors.push({ key: '', message: errorMessage(err) });
+    })
+    .finally(() => {
+      job.status = 'done';
+      setTimeout(() => jobs.delete(job.id), JOB_TTL_MS).unref();
+    });
+  return job;
+}
+
+interface Journal {
+  id: string;
+  bucket: string;
+  at: string;
+  undone: boolean;
+  items: { from: string; to: string }[];
+}
+
+type Pair = { from: string; to: string };
+
+export async function startRename(bucket: string, items: Pair[]): Promise<JobState> {
+  const targets = new Set(items.map((i) => i.to));
+  if (targets.size !== items.length) throw new AppError('多个文件映射到了同一个目标名');
+  const rename = await renameWorker(bucket);
+  return startJob(
+    'rename',
+    items,
+    8,
+    (i) => i.from,
+    (i) => rename(i.from, i.to),
+    async (job, succeeded) => {
+      if (succeeded.length === 0) return;
+      const journal: Journal = {
+        id: `${Date.now()}-${job.id.slice(0, 8)}`,
+        bucket,
+        at: new Date().toISOString(),
+        undone: false,
+        items: succeeded,
+      };
+      await writeJson(`journal/${journal.id}.json`, journal);
+      job.journalId = journal.id;
+    },
+  );
+}
+
+export async function listJournal(): Promise<JournalEntry[]> {
+  const files = (await listJson('journal')).sort().reverse().slice(0, 30);
+  const journals = await Promise.all(files.map((f) => readJson<Journal | null>(f, null)));
+  return journals
+    .filter((j): j is Journal => j !== null)
+    .map((j) => ({ id: j.id, bucket: j.bucket, at: j.at, count: j.items.length, undone: j.undone, sample: j.items.slice(0, 3) }));
+}
+
+export async function startUndo(id: string): Promise<JobState> {
+  if (!/^[\w-]+$/.test(id)) throw new AppError('无效的记录 ID');
+  const name = `journal/${id}.json`;
+  const journal = await readJson<Journal | null>(name, null);
+  if (!journal) throw new AppError('没有找到这条重命名记录', 404, 'NotFound');
+  if (journal.undone) throw new AppError('这次重命名已经撤销过了');
+  const rename = await renameWorker(journal.bucket);
+  return startJob(
+    'undo',
+    journal.items,
+    8,
+    (i) => i.to,
+    (i) => rename(i.to, i.from),
+    async (_job, succeeded) => {
+      const restored = new Set(succeeded.map((i) => i.from));
+      // 只保留没能恢复的条目，全部恢复后标记为已撤销
+      const remaining = journal.items.filter((i) => !restored.has(i.from));
+      await writeJson(name, { ...journal, items: remaining.length ? remaining : journal.items, undone: remaining.length === 0 });
+    },
+  );
+}
+
+interface Delivery {
+  id: string;
+  bucket: string;
+  prefix: string;
+  at: string;
+  files: { key: string; size: number }[];
+  zip?: { key: string; size: number; at: string };
+}
+
+const GENERATED = /(^|\/)_download\//;
+const dirName = (prefix: string) => prefix.replace(/\/$/, '').split('/').pop()!;
+const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+
+/**
+ * 复制到交付目录（原文件保留），成功的文件记成一次交付，之后可以随时重新生成下载链接。
+ * 选中的文件夹在这里展开成其中的全部文件。
+ */
+export async function startPublish(bucket: string, rawPrefix: string, files: string[], folders: string[], limit: number): Promise<JobState> {
+  const prefix = normalizeDeliveryPrefix(rawPrefix);
+  if (!prefix) throw new AppError('交付目录无效');
+  const keys = new Set(files);
+  for (const folder of folders) {
+    for (const key of await listAllKeys(bucket, folder, limit - keys.size)) {
+      // 交付目录里生成的下载页和 zip 不再作为交付内容复制
+      if (!GENERATED.test(key)) keys.add(key);
+    }
+  }
+  if (keys.size === 0) throw new AppError('所选文件夹是空的');
+  const copy = await copyWorker(bucket);
+  const copied: { key: string; size: number }[] = [];
+  return startJob(
+    'publish',
+    deliveryTargets([...keys], prefix, deliveryBase(files, folders)),
+    8,
+    (i) => i.from,
+    async (i) => {
+      copied.push({ key: i.to, size: await copy(i.from, i.to) });
+    },
+    async (job) => {
+      if (copied.length === 0) return;
+      const delivery: Delivery = {
+        id: `${Date.now()}-${job.id.slice(0, 8)}`,
+        bucket,
+        prefix,
+        at: new Date().toISOString(),
+        files: copied.sort((a, b) => (a.key < b.key ? -1 : 1)),
+      };
+      await writeJson(`deliveries/${delivery.id}.json`, delivery);
+      job.deliveryId = delivery.id;
+    },
+  );
+}
+
+export async function listDeliveries(bucket: string): Promise<DeliverySummary[]> {
+  const files = (await listJson('deliveries')).sort().reverse();
+  const all = await Promise.all(files.map((f) => readJson<Delivery | null>(f, null)));
+  return all
+    .filter((d): d is Delivery => d !== null && d.bucket === bucket)
+    .slice(0, 50)
+    .map((d) => ({
+      id: d.id,
+      bucket: d.bucket,
+      prefix: d.prefix,
+      at: d.at,
+      count: d.files.length,
+      size: d.files.reduce((n, f) => n + f.size, 0),
+    }));
+}
+
+async function loadDelivery(id: string): Promise<Delivery> {
+  if (!/^[\w-]+$/.test(id)) throw new AppError('无效的交付 ID');
+  const delivery = await readJson<Delivery | null>(`deliveries/${id}.json`, null);
+  if (!delivery) throw new AppError('没有找到这次交付', 404, 'NotFound');
+  return delivery;
+}
+
+function checkExpires(expires: number): void {
+  if (!Number.isInteger(expires) || expires < 60 || expires > LINK_EXPIRY_MAX) throw new AppError('链接有效期无效');
+}
+
+async function signDelivery(delivery: Delivery, expires: number): Promise<DeliveryLinks> {
+  const keys = delivery.files.map((f) => f.key);
+  const names = delivery.files.map((f) => f.key.slice(f.key.lastIndexOf('/') + 1));
+  if (delivery.zip) {
+    keys.push(delivery.zip.key);
+    names.push(`${dirName(delivery.prefix)}.zip`);
+  }
+  const urls = await signLinks(delivery.bucket, keys, expires, names);
+  return {
+    links: delivery.files.map((f, i) => ({ ...f, url: urls[i]! })),
+    zip: delivery.zip ? { size: delivery.zip.size, url: urls.at(-1)! } : null,
+  };
+}
+
+export async function deliveryLinks(id: string, expires: number): Promise<DeliveryLinks> {
+  checkExpires(expires);
+  return signDelivery(await loadDelivery(id), expires);
+}
+
+/**
+ * 总链接：把全部签名链接写进一个下载页存到交付目录，再给这个页面签一个同样有效期的链接。
+ * 每次生成一个新页面，之前发出去的总链接不受影响，各自到期失效。
+ */
+export async function deliveryPageLink(id: string, expires: number): Promise<string> {
+  checkExpires(expires);
+  const delivery = await loadDelivery(id);
+  const { links, zip } = await signDelivery(delivery, expires);
+  const name = dirName(delivery.prefix);
+  const html = renderDeliveryPage(
+    name,
+    links.map((l) => ({ path: l.key.slice(delivery.prefix.length), size: l.size, url: l.url })),
+    new Date(Date.now() + expires * 1000).toISOString(),
+    zip ?? undefined,
+  );
+  const key = `${delivery.prefix}_download/${stamp()}.html`;
+  await putGenerated(delivery.bucket, key, html, 'text/html; charset=utf-8');
+  const [url] = await signLinks(delivery.bucket, [key], expires, [`${name}.html`]);
+  return url!;
+}
+
+const packing = new Set<string>();
+
+/** 把一次交付打成一个 zip 存到交付目录，保留目录结构。每次交付只打包一次 */
+export async function startZip(id: string): Promise<JobState> {
+  const delivery = await loadDelivery(id);
+  if (delivery.zip) throw new AppError('这次交付已经打包过了');
+  if (packing.has(id)) throw new AppError('正在打包');
+  packing.add(id);
+  const zipKey = `${delivery.prefix}_download/${stamp()}.zip`;
+  const files = delivery.files.map((f) => ({ ...f, name: f.key.slice(delivery.prefix.length) }));
+  return runJob('zip', files.length, async (job) => {
+    try {
+      const size = await packZip(delivery.bucket, zipKey, files, () => job.done++);
+      // 重新读一遍再写，只补上 zip 字段
+      const latest = await loadDelivery(id);
+      await writeJson(`deliveries/${id}.json`, { ...latest, zip: { key: zipKey, size, at: new Date().toISOString() } });
+      job.deliveryId = id;
+    } finally {
+      packing.delete(id);
+    }
+  });
+}
