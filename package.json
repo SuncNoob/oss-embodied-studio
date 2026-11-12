@@ -2,6 +2,7 @@
   "name": "oss-embodied-studio",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "阿里云 OSS 具身智能数据标注平台：按 bucket 分 tab、批量标签、批量筛选、一键规范化命名",
   "scripts": {
