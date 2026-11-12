@@ -14,6 +14,8 @@ export interface ObjectItem {
   size: number;
   lastModified: string;
   storageClass?: string;
+  /** 列举时带了 withTags 或 tags 条件才有 */
+  tags?: Tags;
 }
 
 export type MatchMode = 'contains' | 'glob' | 'regex';
@@ -37,6 +39,12 @@ export interface ListRequest {
   token?: string;
   filter?: ListFilter;
   limit?: number;
+  /** 每个文件带上它的标签（每个文件多一次请求） */
+  withTags?: boolean;
+  /** 按标签筛选：同一个键的值之间是"或"，不同键之间是"且"，null 表示没有这个键 */
+  tags?: Record<string, (string | null)[]>;
+  /** 只要完全没有标签的文件 */
+  untagged?: boolean;
 }
 
 export interface ListResponse {
@@ -44,6 +52,8 @@ export interface ListResponse {
   folders: string[];
   nextToken: string | null;
   scanned: number;
+  /** 标签没读到的文件；按标签筛选时它们不在 objects 里 */
+  tagsFailed?: string[];
 }
 
 export type EndpointMode = 'auto' | 'public' | 'internal';
@@ -110,6 +120,10 @@ export interface DeliveryLink {
   key: string;
   size: number;
   url: string;
+  /** 复制前的原文件 */
+  source?: string;
+  /** 请求时带了 tags: true 才有 */
+  tags?: Tags;
 }
 
 export interface DeliveryLinks {

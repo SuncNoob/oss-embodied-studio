@@ -1,10 +1,17 @@
 import { formatSize } from './format';
+import type { Tags } from './types';
 
 export interface PageFile {
   path: string;
   size: number;
   url: string;
+  /** 复制前的原文件 */
+  source?: string;
+  tags?: Tags;
 }
+
+/** 下载页里那份机器可读清单的格式名，字段有不兼容的改动时加版本号 */
+export const MANIFEST_SCHEMA = 'oss-embodied-studio/delivery@1';
 
 const escape = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -12,6 +19,7 @@ const escape = (s: string) =>
 /**
  * 交付的下载页：一个不依赖任何外部资源的 HTML 文件，里面是这次交付全部文件的签名链接。
  * OSS 默认域名会强制下载 HTML，所以收件人是先下载这个文件，再在本机打开。
+ * 页面里的 <script id="manifest" type="application/json"> 是同一份内容的 JSON，给脚本和 AI 读。
  */
 export function renderDeliveryPage(title: string, files: PageFile[], expiresAt: string, zip?: { size: number; url: string }): string {
   const total = files.reduce((n, f) => n + f.size, 0);
@@ -19,8 +27,9 @@ export function renderDeliveryPage(title: string, files: PageFile[], expiresAt: 
     .map((f) => `<tr><td><a href="${escape(f.url)}">${escape(f.path)}</a></td><td>${formatSize(f.size)}</td></tr>`)
     .join('\n');
   // 放进 <script> 的数据要防止提前出现 </script>
-  const urls = JSON.stringify(files.map((f) => f.url)).replace(/</g, '\\u003c');
+  const manifest = JSON.stringify({ schema: MANIFEST_SCHEMA, name: title, expiresAt, zip: zip ?? null, files }).replace(/</g, '\\u003c');
   return `<!doctype html>
+<!-- 机器可读清单（JSON）在 id 为 manifest 的 script 标签里，files[] 里是 path、size、url、tags、source -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -63,8 +72,9 @@ ${rows}
 <pre>wget -c --content-disposition -i links.txt</pre>
 </details>
 </main>
+<script id="manifest" type="application/json">${manifest}</script>
 <script>
-const urls = ${urls};
+const urls = JSON.parse(document.getElementById('manifest').textContent).files.map((f) => f.url);
 const time = document.querySelector('time');
 time.textContent = new Date(time.dateTime).toLocaleString();
 document.getElementById('all').onclick = async (e) => {

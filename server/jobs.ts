@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { LINK_EXPIRY_MAX, deliveryBase, deliveryTargets, normalizeDeliveryPrefix } from '../shared/delivery';
+import { LINK_EXPIRY_MAX, PublishError, normalizeDeliveryPrefix, planPublish, publishPairs } from '../shared/delivery';
+import type { PublishItem } from '../shared/delivery';
 import { renderDeliveryPage } from '../shared/delivery-page';
+import { invalidKeyReason } from '../shared/rules';
 import type { DeliveryLinks, DeliverySummary, JobState, JournalEntry } from '../shared/types';
-import { AppError, copyWorker, listAllKeys, pool, putGenerated, renameWorker, signLinks } from './oss';
+import { AppError, copyWorker, listAllKeys, pool, putGenerated, queryTags, renameWorker, signLinks } from './oss';
 import { listJson, readJson, writeJson } from './store';
 import { packZip } from './zip';
 
@@ -140,7 +142,8 @@ interface Delivery {
   bucket: string;
   prefix: string;
   at: string;
-  files: { key: string; size: number }[];
+  /** source 是复制前的原文件，早期的交付记录里没有 */
+  files: { key: string; size: number; source?: string }[];
   zip?: { key: string; size: number; at: string };
 }
 
@@ -150,28 +153,43 @@ const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/
 
 /**
  * 复制到交付目录（原文件保留），成功的文件记成一次交付，之后可以随时重新生成下载链接。
- * 选中的文件夹在这里展开成其中的全部文件。
+ * 选中的文件夹在这里展开成其中的全部文件；每一项都可以另起名字。
  */
-export async function startPublish(bucket: string, rawPrefix: string, files: string[], folders: string[], limit: number): Promise<JobState> {
+export async function startPublish(bucket: string, rawPrefix: string, items: PublishItem[], limit: number): Promise<JobState> {
   const prefix = normalizeDeliveryPrefix(rawPrefix);
   if (!prefix) throw new AppError('交付目录无效');
-  const keys = new Set(files);
-  for (const folder of folders) {
-    for (const key of await listAllKeys(bucket, folder, limit - keys.size)) {
-      // 交付目录里生成的下载页和 zip 不再作为交付内容复制
-      if (!GENERATED.test(key)) keys.add(key);
-    }
+  const plan = planPublish(items);
+  const contents = new Map<string, string[]>();
+  let count = plan.length;
+  for (const { source } of plan) {
+    if (!source.endsWith('/') || contents.has(source)) continue;
+    // 交付目录里生成的下载页和 zip 不再作为交付内容复制
+    const keys = (await listAllKeys(bucket, source, limit - count)).filter((key) => !GENERATED.test(key));
+    contents.set(source, keys);
+    count += keys.length;
   }
-  if (keys.size === 0) throw new AppError('所选文件夹是空的');
+  let pairs: Pair[];
+  try {
+    pairs = publishPairs(plan, prefix, contents);
+  } catch (err) {
+    if (err instanceof PublishError) throw new AppError(err.message);
+    throw err;
+  }
+  if (pairs.length === 0) throw new AppError('所选文件夹是空的');
+  if (pairs.length > limit) throw new AppError(`一次最多发布 ${limit.toLocaleString()} 个文件`);
+  for (const { to } of pairs) {
+    const reason = invalidKeyReason(to);
+    if (reason) throw new AppError(`${to}：${reason}`);
+  }
   const copy = await copyWorker(bucket);
-  const copied: { key: string; size: number }[] = [];
+  const copied: Delivery['files'] = [];
   return startJob(
     'publish',
-    deliveryTargets([...keys], prefix, deliveryBase(files, folders)),
+    pairs,
     8,
     (i) => i.from,
     async (i) => {
-      copied.push({ key: i.to, size: await copy(i.from, i.to) });
+      copied.push({ key: i.to, size: await copy(i.from, i.to), source: i.from });
     },
     async (job) => {
       if (copied.length === 0) return;
@@ -215,37 +233,40 @@ function checkExpires(expires: number): void {
   if (!Number.isInteger(expires) || expires < 60 || expires > LINK_EXPIRY_MAX) throw new AppError('链接有效期无效');
 }
 
-async function signDelivery(delivery: Delivery, expires: number): Promise<DeliveryLinks> {
+/** withTags：把每个文件现在的标签一起带上（每个文件一次请求），读取失败的文件不带 tags */
+async function signDelivery(delivery: Delivery, expires: number, withTags: boolean): Promise<DeliveryLinks> {
   const keys = delivery.files.map((f) => f.key);
   const names = delivery.files.map((f) => f.key.slice(f.key.lastIndexOf('/') + 1));
+  const tags = withTags ? (await queryTags(delivery.bucket, keys)).tags : {};
   if (delivery.zip) {
     keys.push(delivery.zip.key);
     names.push(`${dirName(delivery.prefix)}.zip`);
   }
   const urls = await signLinks(delivery.bucket, keys, expires, names);
   return {
-    links: delivery.files.map((f, i) => ({ ...f, url: urls[i]! })),
+    links: delivery.files.map((f, i) => ({ ...f, url: urls[i]!, ...(tags[f.key] ? { tags: tags[f.key] } : {}) })),
     zip: delivery.zip ? { size: delivery.zip.size, url: urls.at(-1)! } : null,
   };
 }
 
-export async function deliveryLinks(id: string, expires: number): Promise<DeliveryLinks> {
+export async function deliveryLinks(id: string, expires: number, withTags = false): Promise<DeliveryLinks> {
   checkExpires(expires);
-  return signDelivery(await loadDelivery(id), expires);
+  return signDelivery(await loadDelivery(id), expires, withTags);
 }
 
 /**
  * 总链接：把全部签名链接写进一个下载页存到交付目录，再给这个页面签一个同样有效期的链接。
+ * 页面里同时带一份机器可读的清单（路径、大小、链接、标签、原文件）。
  * 每次生成一个新页面，之前发出去的总链接不受影响，各自到期失效。
  */
 export async function deliveryPageLink(id: string, expires: number): Promise<string> {
   checkExpires(expires);
   const delivery = await loadDelivery(id);
-  const { links, zip } = await signDelivery(delivery, expires);
+  const { links, zip } = await signDelivery(delivery, expires, true);
   const name = dirName(delivery.prefix);
   const html = renderDeliveryPage(
     name,
-    links.map((l) => ({ path: l.key.slice(delivery.prefix.length), size: l.size, url: l.url })),
+    links.map((l) => ({ path: l.key.slice(delivery.prefix.length), size: l.size, url: l.url, source: l.source, tags: l.tags })),
     new Date(Date.now() + expires * 1000).toISOString(),
     zip ?? undefined,
   );

@@ -3,7 +3,8 @@ import { Readable } from 'node:stream';
 import OSS from 'ali-oss';
 import { compileFilter } from '../shared/filters';
 import { invalidKeyReason } from '../shared/rules';
-import { MAX_TAGS, validateTag } from '../shared/types';
+import { validateTagValue } from '../shared/tag-schema';
+import { MAX_TAGS } from '../shared/types';
 import type {
   BucketInfo,
   EndpointMode,
@@ -390,7 +391,7 @@ export function validateTagRequest(req: TagApplyRequest): void {
   const entries = Object.entries(req.set);
   if (entries.length > MAX_TAGS) throw new AppError(`每个对象最多 ${MAX_TAGS} 个标签`);
   for (const [k, v] of entries) {
-    const problem = validateTag(k, v);
+    const problem = typeof v === 'string' ? validateTagValue(k, v) : '标签值必须是字符串';
     if (problem) throw new AppError(`${k}：${problem}`);
   }
 }

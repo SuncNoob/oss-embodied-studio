@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderDeliveryPage } from './delivery-page';
-import { commonDir, deliveryBase, deliveryTargets, normalizeDeliveryPrefix } from './delivery';
+import { PublishError, commonDir, deliveryBase, normalizeDeliveryPrefix, planPublish, publishPairs } from './delivery';
 import { compileFilter, globToRegex, parsePatterns } from './filters';
 import { BUILTIN_RULES, RuleError, planRename, splitName, toCase } from './rules';
 import type { RenameInput, RenameRule } from './rules';
@@ -128,17 +128,54 @@ describe('delivery', () => {
     expect(commonDir(['raw/a/x.mp4', 'raw/a/y.mp4'])).toBe('raw/a/');
     expect(commonDir(['raw/a/x.mp4', 'raw/ab/y.mp4'])).toBe('raw/');
     expect(commonDir(['x.mp4', 'raw/y.mp4'])).toBe('');
-    expect(deliveryTargets(['raw/d1/k/a.mp4', 'raw/d2/o/b.mp4'], 'delivery/b1/')).toEqual([
-      { from: 'raw/d1/k/a.mp4', to: 'delivery/b1/d1/k/a.mp4' },
-      { from: 'raw/d2/o/b.mp4', to: 'delivery/b1/d2/o/b.mp4' },
-    ]);
+    expect(planPublish([{ source: 'raw/d1/k/a.mp4' }, { source: 'raw/d2/o/b.mp4' }]).map((p) => p.target)).toEqual(['d1/k/a.mp4', 'd2/o/b.mp4']);
   });
 
   it('keeps the name of a selected folder', () => {
-    expect(deliveryBase([], ['raw/2026-11-07/warehouse/'])).toBe('raw/2026-11-07/');
-    expect(deliveryBase(['raw/a/x.mp4'], ['raw/a/sub/'])).toBe('raw/a/');
-    const base = deliveryBase([], ['raw/a/w/']);
-    expect(deliveryTargets(['raw/a/w/t/1.mp4'], 'delivery/b/', base)).toEqual([{ from: 'raw/a/w/t/1.mp4', to: 'delivery/b/w/t/1.mp4' }]);
+    expect(deliveryBase(['raw/2026-11-07/warehouse/'])).toBe('raw/2026-11-07/');
+    expect(deliveryBase(['raw/a/x.mp4', 'raw/a/sub/'])).toBe('raw/a/');
+    const plan = planPublish([{ source: 'raw/a/w/' }]);
+    expect(plan).toEqual([{ source: 'raw/a/w/', target: 'w', original: 'w' }]);
+    expect(publishPairs(plan, 'delivery/b/', new Map([['raw/a/w/', ['raw/a/w/t/1.mp4']]]))).toEqual([
+      { from: 'raw/a/w/t/1.mp4', to: 'delivery/b/w/t/1.mp4' },
+    ]);
+  });
+
+  it('renames files and folders', () => {
+    const plan = planPublish([
+      { source: 'raw/day1/', target: 'kitchen/batch_01/' },
+      { source: 'raw/notes.txt', target: 'README.txt' },
+      { source: 'raw/keep.mp4' },
+    ]);
+    expect(plan.map((p) => p.target)).toEqual(['kitchen/batch_01', 'README.txt', 'keep.mp4']);
+    expect(publishPairs(plan, 'd/', new Map([['raw/day1/', ['raw/day1/cam/1.mp4']]]))).toEqual([
+      { from: 'raw/day1/cam/1.mp4', to: 'd/kitchen/batch_01/cam/1.mp4' },
+      { from: 'raw/notes.txt', to: 'd/README.txt' },
+      { from: 'raw/keep.mp4', to: 'd/keep.mp4' },
+    ]);
+  });
+
+  it('rejects invalid and colliding targets', () => {
+    const bad = planPublish([
+      { source: 'a/1.mp4', target: '../x.mp4' },
+      { source: 'a/2.mp4', target: ' ' },
+      { source: 'a/3.mp4', target: '_download/x.mp4' },
+      { source: 'a/4.mp4', target: 'same.mp4' },
+      { source: 'a/5.mp4', target: 'same.mp4' },
+    ]);
+    expect(bad.map((p) => p.problem)).toEqual(['路径无效', '路径无效', '路径无效', '和另一个文件重名', '和另一个文件重名']);
+    // 两个文件夹合并到同一个目录：里面有同名文件才算冲突
+    const merged = planPublish([
+      { source: 'a/d1/', target: 'all' },
+      { source: 'a/d2/', target: 'all' },
+    ]);
+    expect(merged.every((p) => !p.problem)).toBe(true);
+    const pairs = (d2: string) => publishPairs(merged, 'd/', new Map([['a/d1/', ['a/d1/1.mp4']], ['a/d2/', [d2]]]));
+    expect(pairs('a/d2/2.mp4')).toHaveLength(2);
+    expect(() => pairs('a/d2/1.mp4')).toThrow(PublishError);
+    // 单独选中的文件又在选中的文件夹里：只复制一次
+    const twice = planPublish([{ source: 'a/d1/' }, { source: 'a/d1/1.mp4' }]);
+    expect(publishPairs(twice, 'd/', new Map([['a/d1/', ['a/d1/1.mp4']]]))).toEqual([{ from: 'a/d1/1.mp4', to: 'd/d1/1.mp4' }]);
   });
 });
 
@@ -148,7 +185,20 @@ describe('delivery page', () => {
     expect(html).not.toContain('<img src=x');
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;.mp4');
     expect(html).toContain('href="https://x/a?b=1&amp;c=&quot;&lt;/script&gt;"');
-    expect(html.match(/<\/script>/g)).toHaveLength(1);
+    expect(html.match(/<\/script>/g)).toHaveLength(2);
     expect(html).toContain('2.0 KB');
+  });
+
+  it('embeds a machine-readable manifest', () => {
+    const file = { path: 'kitchen/ep_1.mp4', size: 10, url: 'https://x/1?a=<b>', source: 'raw/1.mp4', tags: { qc: 'pass', task: 'pour' } };
+    const html = renderDeliveryPage('batch', [file], '2026-11-19T00:00:00.000Z', { size: 99, url: 'https://x/z' });
+    const json = /<script id="manifest" type="application\/json">(.*?)<\/script>/s.exec(html)![1]!;
+    expect(JSON.parse(json)).toEqual({
+      schema: 'oss-embodied-studio/delivery@1',
+      name: 'batch',
+      expiresAt: '2026-11-19T00:00:00.000Z',
+      zip: { size: 99, url: 'https://x/z' },
+      files: [file],
+    });
   });
 });

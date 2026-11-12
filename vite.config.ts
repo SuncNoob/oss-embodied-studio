@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     port: 5180,
     strictPort: true,
-    proxy: { '/api': `http://127.0.0.1:${process.env.APP_PORT || 8787}` },
+    proxy: Object.fromEntries(['/api', '/llms.txt'].map((path) => [path, `http://127.0.0.1:${process.env.APP_PORT || 8787}`])),
   },
   test: { root: '.', include: ['shared/**/*.test.ts'] },
 });

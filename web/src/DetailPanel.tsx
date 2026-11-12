@@ -3,11 +3,10 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { LINK_EXPIRY_MAX, LINK_EXPIRY_OPTIONS } from '../../shared/delivery';
 import { splitKey } from '../../shared/filters';
-import { validateTag } from '../../shared/types';
+import { TAG_SCHEMA, tagSpec, validateTagValue } from '../../shared/tag-schema';
 import type { ObjectItem, Tags } from '../../shared/types';
 import { api, waitForJob } from './api';
-import { copyText, formatSize, formatTime, modalityOf, previewKind } from './lib';
-import { PRESET_KEYS } from './TagDialog';
+import { copyText, cx, formatSize, formatTime, modalityOf, previewKind } from './lib';
 import { Button, IconButton, Input, Label, Segmented, TagChip } from './ui';
 
 const TEXT_PREVIEW_BYTES = 64 * 1024;
@@ -64,6 +63,49 @@ function ShareLink({ bucket, objectKey }: { bucket: string; objectKey: string })
       )}
       {link && <p className="mt-1 text-[11px] text-faint">有效至 {link.until}</p>}
       {error && <p className="mt-1 text-xs text-danger">{error}</p>}
+    </section>
+  );
+}
+
+const QC_VERDICTS = tagSpec('qc')!.values;
+const QC_REASONS = tagSpec('qc_reason')!.values;
+
+/** 质检：点一下就写成约定好的 qc / qc_reason / qc_by 标签，脚本和 AI 读到的是同一套取值 */
+function Qc({ tags, busy, onApply }: { tags: Tags | undefined; busy: boolean; onApply: (set: Tags, remove: string[]) => void }) {
+  const verdict = tags?.qc ?? '';
+  return (
+    <section>
+      <Label>质检</Label>
+      <fieldset disabled={busy || !tags} className="space-y-2">
+        <Segmented<string>
+          label="质检结论"
+          value={verdict}
+          onChange={(v) => onApply({ qc: v, qc_by: 'human' }, v === 'pass' ? ['qc_reason'] : [])}
+          options={QC_VERDICTS}
+        />
+        {(verdict === 'fail' || verdict === 'review') && (
+          <div className="flex flex-wrap gap-1">
+            {QC_REASONS.map((r) => {
+              const on = tags?.qc_reason === r.value;
+              return (
+                <button
+                  key={r.value}
+                  type="button"
+                  aria-pressed={on}
+                  title={r.value}
+                  onClick={() => onApply({ qc_reason: r.value }, [])}
+                  className={cx(
+                    'h-6 rounded-full border px-2 text-[11px] transition-colors',
+                    on ? 'border-accent/60 bg-accent-soft text-fg' : 'border-line text-dim hover:border-faint hover:text-fg',
+                  )}
+                >
+                  {r.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </fieldset>
     </section>
   );
 }
@@ -147,7 +189,7 @@ export function DetailPanel({
 
   const add = (e: FormEvent) => {
     e.preventDefault();
-    const problem = validateTag(k.trim(), v.trim());
+    const problem = validateTagValue(k.trim(), v.trim());
     if (problem) setError(problem);
     else void apply({ [k.trim()]: v.trim() }, []);
   };
@@ -197,6 +239,8 @@ export function DetailPanel({
           </dl>
         </section>
 
+        <Qc tags={tags} busy={busy} onApply={(set, remove) => void apply(set, remove)} />
+
         <ShareLink bucket={bucket} objectKey={item.key} />
 
         <section>
@@ -218,8 +262,8 @@ export function DetailPanel({
             </Button>
           </form>
           <datalist id="oes-tag-keys">
-            {PRESET_KEYS.map((p) => (
-              <option key={p.key} value={p.key} />
+            {TAG_SCHEMA.map((p) => (
+              <option key={p.key} value={p.key} label={p.label} />
             ))}
           </datalist>
           {error && <p className="mt-2 text-xs text-danger">{error}</p>}

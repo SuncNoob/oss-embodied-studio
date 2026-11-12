@@ -3,15 +3,22 @@ import { Readable } from 'node:stream';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { LINK_EXPIRY_MAX } from '../shared/delivery';
+import type { PublishItem } from '../shared/delivery';
 import { extOf } from '../shared/filters';
-import type { SavedRule } from '../shared/rules';
-import { UPLOAD_PART_MAX } from '../shared/types';
-import type { EndpointMode, ListRequest, RenameRequest, TagApplyRequest } from '../shared/types';
+import { BUILTIN_RULES, RuleError, invalidKeyReason, planRename } from '../shared/rules';
+import type { RenameRule, SavedRule } from '../shared/rules';
+import { MISSING, matchTags } from '../shared/tag-filter';
+import type { TagQuery } from '../shared/tag-filter';
+import { TAG_SCHEMA } from '../shared/tag-schema';
+import { MAX_TAGS, UPLOAD_PART_MAX } from '../shared/types';
+import type { EndpointMode, ListRequest, ListResponse, RenameRequest, TagApplyRequest } from '../shared/types';
 import { config } from './config';
+import { renderGuide } from './guide';
 import { deliveryLinks, deliveryPageLink, getJob, startZip, listDeliveries, listJournal, startJob, startPublish, startRename, startUndo } from './jobs';
 import {
   AppError,
@@ -34,6 +41,7 @@ import {
 import { readJson, writeJson } from './store';
 
 const MAX_BATCH = 50_000;
+const JOB_WAIT_MAX = 60;
 const SESSION_COOKIE = 'oes_session';
 const sessionToken = config.password ? createHmac('sha256', config.password).update('oes-session').digest('hex') : '';
 
@@ -52,10 +60,23 @@ app.onError((err, c) => {
   return c.json({ error: { code: e.code ?? 'Error', message: e.message ?? '未知错误' } }, status as ContentfulStatusCode);
 });
 
-app.get('/api/session', (c) => {
-  const authed = !config.password || safeEqual(getCookie(c, SESSION_COOKIE) ?? '', sessionToken);
-  return c.json({ authRequired: Boolean(config.password), authed });
-});
+/** 浏览器用登录后的 cookie；脚本和 AI 用 Authorization: Bearer <APP_PASSWORD> */
+function isAuthed(c: Context): boolean {
+  if (!config.password) return true;
+  if (safeEqual(getCookie(c, SESSION_COOKIE) ?? '', sessionToken)) return true;
+  const header = c.req.header('authorization') ?? '';
+  return header.startsWith('Bearer ') && safeEqual(header.slice(7).trim(), config.password);
+}
+
+// 接口说明不需要登录就能读：里面没有数据，调用方要先看它才知道怎么认证
+const guide = (c: Context) =>
+  c.text(renderGuide({ base: new URL(c.req.url).origin, authRequired: Boolean(config.password), maxBatch: MAX_BATCH }), 200, {
+    'Content-Type': 'text/markdown; charset=utf-8',
+  });
+app.get('/api/guide', guide);
+app.get('/llms.txt', guide);
+
+app.get('/api/session', (c) => c.json({ authRequired: Boolean(config.password), authed: isAuthed(c) }));
 
 app.post('/api/login', async (c) => {
   const { password } = await c.req.json<{ password?: string }>();
@@ -68,9 +89,7 @@ app.post('/api/login', async (c) => {
 });
 
 app.use('/api/*', async (c, next) => {
-  if (config.password && !safeEqual(getCookie(c, SESSION_COOKIE) ?? '', sessionToken)) {
-    throw new AppError('请先登录', 401, 'Unauthorized');
-  }
+  if (!isAuthed(c)) throw new AppError('请先登录。脚本请带上 Authorization: Bearer <APP_PASSWORD>，接口说明见 GET /api/guide', 401, 'Unauthorized');
   await next();
 });
 
@@ -90,10 +109,39 @@ app.put('/api/credentials', async (c) => {
 
 app.get('/api/buckets', async (c) => c.json({ buckets: await listBuckets() }));
 
-app.post('/api/buckets/:bucket/list', async (c) => {
-  const body = await c.req.json<ListRequest>();
-  return c.json(await listObjects(c.req.param('bucket'), { ...body, prefix: body.prefix ?? '' }));
-});
+/** 接口里的标签条件：{ 键: [值, …] }，null 表示没有这个键 */
+function parseTagQuery(body: Pick<ListRequest, 'tags' | 'untagged'>): TagQuery | null {
+  const filter: TagQuery['filter'] = {};
+  for (const [key, values] of Object.entries(body.tags ?? {})) {
+    if (!Array.isArray(values) || values.some((v) => v !== null && typeof v !== 'string')) {
+      throw new AppError(`tags.${key} 要写成值的数组，null 表示没有这个标签`);
+    }
+    if (values.length > 0) filter[key] = values.map((v) => v ?? MISSING);
+  }
+  const query = { filter, untagged: Boolean(body.untagged) };
+  return query.untagged || Object.keys(filter).length > 0 ? query : null;
+}
+
+/** 列文件；要标签或按标签筛选时，再逐个读这一页文件的标签 */
+async function listWithTags(bucket: string, body: ListRequest): Promise<ListResponse> {
+  const query = parseTagQuery(body);
+  const res = await listObjects(bucket, { ...body, prefix: body.prefix ?? '' });
+  if (!body.withTags && !query) return res;
+  const { tags, failed } = await queryTags(
+    bucket,
+    res.objects.map((o) => o.key),
+  );
+  const objects = res.objects.flatMap((o) => {
+    const own = tags[o.key];
+    if (query && !(own && matchTags(own, query))) return [];
+    return [{ ...o, tags: own }];
+  });
+  return { ...res, objects, tagsFailed: failed };
+}
+
+app.post('/api/buckets/:bucket/list', async (c) => c.json(await listWithTags(c.req.param('bucket'), await c.req.json<ListRequest>())));
+
+app.get('/api/tag-schema', (c) => c.json({ maxTagsPerObject: MAX_TAGS, tags: TAG_SCHEMA }));
 
 function requireKeys(keys: unknown): string[] {
   if (!Array.isArray(keys) || keys.length === 0 || keys.some((k) => typeof k !== 'string' || !k)) {
@@ -121,21 +169,65 @@ app.post('/api/buckets/:bucket/tags/apply', async (c) => {
   return c.json(startJob('tag', req.keys, 16, (k) => k, worker));
 });
 
+function parseRule(input: unknown): RenameRule {
+  const r = (input ?? {}) as Record<string, unknown>;
+  const text = (name: string) => (typeof r[name] === 'string' ? (r[name] as string) : '');
+  const scope = r.scope === 'path' ? 'path' : 'name';
+  if (r.type === 'clean') return { type: 'clean', style: r.style === 'kebab' ? 'kebab' : 'snake', scope };
+  if (r.type === 'template') return { type: 'template', template: text('template'), scope };
+  if (r.type === 'regex') return { type: 'regex', pattern: text('pattern'), flags: text('flags'), replacement: text('replacement'), scope };
+  throw new AppError('rule.type 只能是 clean、template 或 regex');
+}
+
+/** 预览按规则改名的结果，不改动任何文件。把结果里 status 为 ok 的条目交给 /rename 执行 */
+app.post('/api/buckets/:bucket/rename/plan', async (c) => {
+  const bucket = c.req.param('bucket');
+  const body = await c.req.json<ListRequest & { rule?: unknown; ruleId?: string; seqStart?: number }>();
+  let rule: RenameRule;
+  if (body.ruleId) {
+    const saved = [...BUILTIN_RULES, ...(await readJson<SavedRule[]>('rules.json', []))].find((r) => r.id === body.ruleId);
+    if (!saved) throw new AppError(`没有这个规则：${body.ruleId}`, 404, 'NotFound');
+    rule = saved.rule;
+  } else {
+    rule = parseRule(body.rule);
+  }
+  const needsTags = rule.type === 'template' && rule.template.includes('{tag:');
+  const listed = await listWithTags(bucket, { ...body, withTags: needsTags || body.withTags });
+  if (needsTags && listed.tagsFailed?.length) throw new AppError(`有 ${listed.tagsFailed.length} 个文件的标签没读到，请重试`, 502, 'TagsUnavailable');
+  try {
+    const plan = planRename(listed.objects, rule, {
+      seqStart: Number.isInteger(body.seqStart) ? body.seqStart : 1,
+      existingKeys: listed.objects.map((o) => o.key),
+    });
+    const summary = { ok: 0, unchanged: 0, invalid: 0, conflict: 0 };
+    for (const p of plan) summary[p.status]++;
+    return c.json({ plan, summary, nextToken: listed.nextToken });
+  } catch (err) {
+    if (err instanceof RuleError) throw new AppError(err.message);
+    throw err;
+  }
+});
+
 app.post('/api/buckets/:bucket/rename', async (c) => {
   const { items } = await c.req.json<RenameRequest>();
   if (!Array.isArray(items) || items.length === 0) throw new AppError('没有需要重命名的文件');
   if (items.length > MAX_BATCH) throw new AppError(`一次最多处理 ${MAX_BATCH} 个文件`);
   for (const i of items) {
-    if (!i.from || !i.to || i.from === i.to || i.to.endsWith('/') || i.to.startsWith('/')) {
-      throw new AppError(`无效的重命名：${i.from} → ${i.to}`);
+    if (typeof i?.from !== 'string' || typeof i.to !== 'string' || !i.from || i.from === i.to || i.to.startsWith('/')) {
+      throw new AppError(`无效的重命名：${i?.from} → ${i?.to}`);
     }
+    const reason = invalidKeyReason(i.to);
+    if (reason) throw new AppError(`${i.to}：${reason}`);
   }
   return c.json(await startRename(c.req.param('bucket'), items));
 });
 
-app.get('/api/jobs/:id', (c) => {
+/** 任务进度。wait=秒数 时等到任务结束或超时再返回，脚本不用自己反复轮询 */
+app.get('/api/jobs/:id', async (c) => {
   const job = getJob(c.req.param('id'));
   if (!job) throw new AppError('任务不存在或已过期', 404, 'NotFound');
+  const deadline = Date.now() + Math.min(Math.max(Number(c.req.query('wait')) || 0, 0), JOB_WAIT_MAX) * 1000;
+  while (job.status === 'running' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
   return c.json(job);
 });
 
@@ -149,17 +241,20 @@ app.post('/api/buckets/:bucket/link', async (c) => {
 });
 
 app.post('/api/buckets/:bucket/publish', async (c) => {
-  const { prefix, keys = [], folders = [] } = await c.req.json<{ prefix: string; keys?: unknown; folders?: unknown }>();
-  const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every((k) => typeof k === 'string' && k.length > 0);
-  if (!isList(keys) || !isList(folders) || !folders.every((f) => f.endsWith('/'))) throw new AppError('选择的内容无效');
-  if (keys.length + folders.length === 0) throw new AppError('没有选择文件');
-  if (keys.length > MAX_BATCH) throw new AppError(`一次最多处理 ${MAX_BATCH} 个文件`);
-  return c.json(await startPublish(c.req.param('bucket'), String(prefix ?? ''), keys, folders, MAX_BATCH));
+  const { prefix, items } = await c.req.json<{ prefix: string; items?: unknown }>();
+  const valid = (i: unknown): i is PublishItem => {
+    const item = i as Partial<PublishItem> | null;
+    return typeof item?.source === 'string' && item.source.length > 0 && (item.target === undefined || typeof item.target === 'string');
+  };
+  if (!Array.isArray(items) || !items.every(valid)) throw new AppError('items 要写成 [{ source, target? }]');
+  if (items.length === 0) throw new AppError('没有选择文件');
+  if (items.length > MAX_BATCH) throw new AppError(`一次最多处理 ${MAX_BATCH} 个文件`);
+  return c.json(await startPublish(c.req.param('bucket'), String(prefix ?? ''), items, MAX_BATCH));
 });
 app.get('/api/buckets/:bucket/deliveries', async (c) => c.json({ deliveries: await listDeliveries(c.req.param('bucket')) }));
 app.post('/api/deliveries/:id/links', async (c) => {
-  const { expires } = await c.req.json<{ expires: number }>();
-  return c.json(await deliveryLinks(c.req.param('id'), Number(expires)));
+  const { expires, tags } = await c.req.json<{ expires: number; tags?: boolean }>();
+  return c.json(await deliveryLinks(c.req.param('id'), Number(expires), Boolean(tags)));
 });
 app.post('/api/deliveries/:id/zip', async (c) => c.json(await startZip(c.req.param('id'))));
 app.post('/api/deliveries/:id/page', async (c) => {
@@ -273,7 +368,7 @@ app.get('/api/buckets/:bucket/raw', async (c) => {
   return new Response(Readable.toWeb(stream) as ReadableStream, { status: res.status, headers });
 });
 
-app.all('/api/*', (c) => c.json({ error: { code: 'NotFound', message: '接口不存在' } }, 404));
+app.all('/api/*', (c) => c.json({ error: { code: 'NotFound', message: '接口不存在，接口说明见 GET /api/guide' } }, 404));
 
 if (config.production) {
   app.use('/*', serveStatic({ root: './dist' }));

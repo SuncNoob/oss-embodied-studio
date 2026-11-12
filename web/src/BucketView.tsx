@@ -5,12 +5,13 @@ import { api } from './api';
 import { DeliveriesDialog, PublishDialog } from './Delivery';
 import { DetailPanel } from './DetailPanel';
 import { buildFacets, isTagQueryActive, matchTags, toggleTagValue } from '../../shared/tag-filter';
+import { TAG_SCHEMA } from '../../shared/tag-schema';
 import { EMPTY_FILTER, FilterBar, toListFilter } from './FilterBar';
 import type { FilterState } from './FilterBar';
 import { cx, formatSize } from './lib';
 import { ObjectTable } from './ObjectTable';
 import { RenameDrawer } from './RenameDrawer';
-import { PRESET_KEYS, TagDialog } from './TagDialog';
+import { TagDialog } from './TagDialog';
 import { TagPanel } from './TagPanel';
 import { Button, IconButton } from './ui';
 import { collectDropped } from './upload';
@@ -28,7 +29,7 @@ const EMPTY: Listing = { rows: [], folders: [], nextToken: null, scanned: 0 };
 const PAGE = 500;
 const LOAD_ALL_CAP = 50_000;
 const TAG_CHUNK = 200;
-const TAG_ORDER = PRESET_KEYS.map((p) => p.key);
+const TAG_ORDER = TAG_SCHEMA.map((p) => p.key);
 const PANEL_KEY = 'oes-tag-panel';
 
 function readPanelPref(): boolean {

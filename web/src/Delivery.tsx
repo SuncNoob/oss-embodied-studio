@@ -1,12 +1,13 @@
-import { ArrowLeft, Check, Copy, Download, FileArchive, Link2, Loader2, PackageCheck, Send } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Copy, Download, File, FileArchive, Folder, Link2, Loader2, PackageCheck, Send, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { LINK_EXPIRY_MAX, LINK_EXPIRY_OPTIONS, defaultDeliveryPrefix, deliveryBase, normalizeDeliveryPrefix } from '../../shared/delivery';
+import { LINK_EXPIRY_MAX, LINK_EXPIRY_OPTIONS, defaultDeliveryPrefix, normalizeDeliveryPrefix, planPublish } from '../../shared/delivery';
 import type { DeliveryLink, DeliveryLinks as Links, DeliverySummary, JobState, ObjectItem } from '../../shared/types';
 import { api, waitForJob } from './api';
-import { copyText, formatSize, formatTime } from './lib';
+import { copyText, cx, formatSize, formatTime } from './lib';
 import { Button, IconButton, Input, Label, Modal, Segmented } from './ui';
 
-const PREVIEW = 4;
+/** 可以逐个改名的条目数；选得更多时其余的按原路径发布 */
+const EDITABLE = 200;
 
 /** 演示模式返回的是本服务的相对地址，交出去之前补成完整 URL */
 const absolute = (url: string) => new URL(url, window.location.origin).toString();
@@ -193,27 +194,34 @@ export function PublishDialog({
   const [job, setJob] = useState<JobState | null>(null);
   const [error, setError] = useState('');
 
+  /** 改过名字的条目：源 → 在交付目录里的新路径 */
+  const [renames, setRenames] = useState<Record<string, string>>({});
+
   const prefix = normalizeDeliveryPrefix(input);
-  /** 预览：文件夹显示成目标目录，文件显示成目标路径 */
-  const targets = useMemo(() => {
-    const base = deliveryBase(
-      items.map((i) => i.key),
-      folders,
-    );
-    return [...folders, ...items.map((i) => i.key)].map((from) => ({ from, to: from.slice(base.length) }));
-  }, [items, folders]);
+  const plan = useMemo(
+    () => planPublish([...folders, ...items.map((i) => i.key)].map((source) => ({ source, target: renames[source] }))),
+    [items, folders, renames],
+  );
+  const invalid = plan.some((p) => p.problem);
   const totalSize = useMemo(() => items.reduce((n, i) => n + i.size, 0), [items]);
   const running = job?.status === 'running';
 
+  const rename = (source: string, target: string | null) =>
+    setRenames((prev) => {
+      const next = { ...prev };
+      if (target === null) delete next[source];
+      else next[source] = target;
+      return next;
+    });
+
   const submit = async () => {
-    if (!prefix) return;
+    if (!prefix || invalid) return;
     setError('');
     try {
       const started = await api.publish(
         bucket,
         prefix,
-        items.map((i) => i.key),
-        folders,
+        plan.map((p) => (p.target === p.original ? { source: p.source } : { source: p.source, target: p.target })),
       );
       setJob(started);
       setJob(await waitForJob(started, setJob));
@@ -246,7 +254,7 @@ export function PublishDialog({
           <Button variant="ghost" onClick={onClose}>
             {job ? '关闭' : '取消'}
           </Button>
-          <Button variant="primary" disabled={!prefix || running || job !== null} onClick={() => void submit()}>
+          <Button variant="primary" disabled={!prefix || invalid || running || job !== null} onClick={() => void submit()}>
             {running ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
             {running ? `${job.done} / ${job.total}` : folders.length > 0 ? '发布' : `发布 ${items.length.toLocaleString()} 个文件`}
           </Button>
@@ -264,17 +272,41 @@ export function PublishDialog({
             复制到交付目录，原文件保留{folders.length === 0 && ` · ${formatSize(totalSize)}`}
           </p>
         </section>
-        {prefix && targets.length > 0 && (
-          <ul className="space-y-0.5 rounded-lg border border-line bg-bg p-2 font-mono text-[11px]">
-            {targets.slice(0, PREVIEW).map((t) => (
-              <li key={t.from} className="truncate" title={prefix + t.to}>
-                <span className="text-faint">{prefix}</span>
-                {t.to}
-              </li>
-            ))}
-            {targets.length > PREVIEW && <li className="text-faint">还有 {(targets.length - PREVIEW).toLocaleString()} 个</li>}
+        <section>
+          <Label>发布后的名字</Label>
+          <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-line bg-bg p-1.5">
+            {plan.slice(0, EDITABLE).map((p) => {
+              const folder = p.source.endsWith('/');
+              const changed = renames[p.source] !== undefined && p.target !== p.original;
+              const Icon = folder ? Folder : File;
+              return (
+                <li key={p.source}>
+                  <div className="flex items-center gap-1.5">
+                    <Icon size={12} className="shrink-0 text-faint" />
+                    <span className="w-2/5 shrink-0 truncate font-mono text-[11px] text-dim" title={p.source}>
+                      {p.original}
+                      {folder && '/'}
+                    </span>
+                    <ArrowRight size={11} className="shrink-0 text-faint" />
+                    <Input
+                      mono
+                      aria-label={`${p.original} 发布后的名字`}
+                      className={cx(p.problem ? 'border-danger' : changed && 'border-accent/60')}
+                      value={renames[p.source] ?? p.original}
+                      disabled={job !== null}
+                      onChange={(e) => rename(p.source, e.target.value)}
+                    />
+                    <IconButton label="恢复原名" className={cx('size-7 shrink-0', !changed && !p.problem && 'invisible')} onClick={() => rename(p.source, null)}>
+                      <Undo2 size={12} />
+                    </IconButton>
+                  </div>
+                  {p.problem && <p className="mt-0.5 pl-[calc(40%+2.25rem)] text-[11px] text-danger">{p.problem}</p>}
+                </li>
+              );
+            })}
+            {plan.length > EDITABLE && <li className="px-1.5 py-1 text-[11px] text-faint">还有 {(plan.length - EDITABLE).toLocaleString()} 个按原路径发布</li>}
           </ul>
-        )}
+        </section>
         {running && (
           <div className="h-1 overflow-hidden rounded-full bg-raised">
             <div className="h-full bg-accent transition-[width]" style={{ width: `${(job.done / Math.max(job.total, 1)) * 100}%` }} />

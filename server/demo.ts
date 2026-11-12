@@ -50,7 +50,7 @@ function seed(): void {
   const curated = new Map<string, DemoObject>();
   for (let i = 1; i <= 30; i++) {
     const n = String(i).padStart(6, '0');
-    const tags: Tags = { task: 'pick_cup', robot: 'franka', split: i % 10 === 0 ? 'val' : 'train', quality: 'good' };
+    const tags: Tags = { task: 'pick_cup', robot: 'franka', split: i % 10 === 0 ? 'val' : 'train', qc: 'pass' };
     curated.set(`pick_cup/franka/20261105/episode_${n}.mp4`, { size: 41_000_000, lastModified: day(5, 12, i), storageClass: 'Standard', tags });
     curated.set(`pick_cup/franka/20261105/episode_${n}.hdf5`, { size: 230_000_000, lastModified: day(5, 12, i), storageClass: 'Standard', tags });
   }

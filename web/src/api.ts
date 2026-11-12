@@ -1,3 +1,4 @@
+import type { PublishItem } from '../../shared/delivery';
 import type { SavedRule } from '../../shared/rules';
 import type {
   BucketInfo,
@@ -80,8 +81,7 @@ export const api = {
   ) => request<{ ok: true }>(`${b(bucket)}/upload/complete`, 'POST', { key, uploadId, parts, overwrite }, signal),
   uploadAbort: (bucket: string, key: string, uploadId: string) =>
     request<{ ok: true }>(`${b(bucket)}/upload/abort`, 'POST', { key, uploadId }),
-  publish: (bucket: string, prefix: string, keys: string[], folders: string[]) =>
-    request<JobState>(`${b(bucket)}/publish`, 'POST', { prefix, keys, folders }),
+  publish: (bucket: string, prefix: string, items: PublishItem[]) => request<JobState>(`${b(bucket)}/publish`, 'POST', { prefix, items }),
   deliveries: (bucket: string) =>
     request<{ deliveries: DeliverySummary[] }>(`${b(bucket)}/deliveries`).then((r) => r.deliveries),
   deliveryLinks: (id: string, expires: number) =>

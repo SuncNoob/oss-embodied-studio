@@ -1,22 +1,12 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { MAX_TAGS, validateTag } from '../../shared/types';
+import { TAG_SCHEMA, tagSpec, validateTagValue } from '../../shared/tag-schema';
+import { MAX_TAGS } from '../../shared/types';
 import type { ObjectItem, Tags } from '../../shared/types';
 import { api } from './api';
 import { useJobs } from './jobs';
 import { cx } from './lib';
 import { Button, IconButton, Input, Label, Modal, Segmented, TagChip } from './ui';
-
-/** 具身智能数据常用的标注维度 */
-export const PRESET_KEYS: { key: string; values: string[] }[] = [
-  { key: 'task', values: ['pick_place', 'open_drawer', 'fold_cloth', 'pour', 'navigation'] },
-  { key: 'robot', values: ['franka', 'ur5', 'aloha', 'unitree_g1', 'agibot_g1'] },
-  { key: 'scene', values: ['tabletop', 'kitchen', 'warehouse', 'household', 'sim'] },
-  { key: 'quality', values: ['good', 'bad', 'review'] },
-  { key: 'success', values: ['true', 'false'] },
-  { key: 'split', values: ['train', 'val', 'test'] },
-  { key: 'operator', values: [] },
-];
 
 interface Row {
   id: number;
@@ -64,7 +54,7 @@ export function TagDialog({
   const seen = new Set<string>();
   for (const r of filled) {
     const key = r.key.trim();
-    const problem = validateTag(key, r.value.trim()) ?? (seen.has(key) ? '标签键重复' : null);
+    const problem = validateTagValue(key, r.value.trim()) ?? (seen.has(key) ? '标签键重复' : null);
     if (problem) problems.set(r.id, problem);
     seen.add(key);
   }
@@ -109,10 +99,11 @@ export function TagDialog({
       <div className="space-y-5">
         <section>
           <div className="mb-2 flex flex-wrap gap-1">
-            {PRESET_KEYS.map((p) => (
+            {TAG_SCHEMA.map((p) => (
               <button
                 key={p.key}
                 type="button"
+                title={p.label}
                 onClick={() => addPreset(p.key)}
                 className="inline-flex h-6 items-center gap-1 rounded-full border border-line px-2 font-mono text-[11px] text-dim transition-colors hover:border-accent/60 hover:text-fg"
               >
@@ -123,7 +114,7 @@ export function TagDialog({
           </div>
           <div className="space-y-1.5">
             {rows.map((r) => {
-              const preset = PRESET_KEYS.find((p) => p.key === r.key.trim());
+              const preset = tagSpec(r.key.trim());
               const problem = problems.get(r.id);
               return (
                 <div key={r.id}>
@@ -148,7 +139,7 @@ export function TagDialog({
                     {preset && preset.values.length > 0 && (
                       <datalist id={`oes-values-${r.id}`}>
                         {preset.values.map((val) => (
-                          <option key={val} value={val} />
+                          <option key={val.value} value={val.value} label={val.label} />
                         ))}
                       </datalist>
                     )}
@@ -163,12 +154,13 @@ export function TagDialog({
                     <div className="mt-1 flex flex-wrap gap-1 pl-[calc(40%+6px)]">
                       {preset.values.map((val) => (
                         <button
-                          key={val}
+                          key={val.value}
                           type="button"
-                          onClick={() => update(r.id, { value: val })}
+                          title={val.label}
+                          onClick={() => update(r.id, { value: val.value })}
                           className="rounded px-1.5 py-0.5 font-mono text-[11px] text-faint hover:bg-hover hover:text-fg"
                         >
-                          {val}
+                          {val.value}
                         </button>
                       ))}
                     </div>
