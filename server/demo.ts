@@ -11,6 +11,8 @@ interface DemoObject {
   lastModified: string;
   storageClass: string;
   tags: Tags;
+  /** demo 模式下上传对象时保留真实字节，使 /raw 能回放内容（仅内存，不落盘） */
+  data?: Buffer;
 }
 
 const buckets = new Map<string, { region: string; objects: Map<string, DemoObject> }>();
@@ -146,7 +148,7 @@ export function demoClient(bucket?: string): OssClient {
       get(key).tags = {};
     },
     async copy(to, from) {
-      store().set(to, { ...get(from), tags: { ...get(from).tags } });
+      store().set(to, { ...get(from), tags: { ...get(from).tags }, data: get(from).data });
     },
     async multipartUploadCopy(to, source) {
       store().set(to, { ...get(source.sourceKey), tags: {} });
@@ -156,7 +158,7 @@ export function demoClient(bucket?: string): OssClient {
     },
     async put(key, body, options) {
       assertWritable(store(), key, options);
-      store().set(key, { size: body.length, lastModified: new Date().toISOString(), storageClass: 'Standard', tags: {} });
+      store().set(key, { size: body.length, lastModified: new Date().toISOString(), storageClass: 'Standard', tags: {}, data: body });
     },
     async initMultipartUpload(key, options) {
       assertWritable(store(), key, options);
@@ -184,6 +186,11 @@ export function demoClient(bucket?: string): OssClient {
     },
     async getStream(key) {
       const obj = get(key);
+      // 上传对象保留了真实字节：直接回放内容（截图等图片仍回退像素图）
+      if (obj.data) {
+        const body = obj.data;
+        return { stream: Readable.from([body]), res: { status: 200, headers: { 'content-length': String(body.length) } } };
+      }
       const isImage = /\.(jpe?g|png)$/i.test(key);
       const body = isImage
         ? PIXEL_PNG
