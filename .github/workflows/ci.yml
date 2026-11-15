@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      # The skill self-tests write objects, so they run against the in-memory demo only.
+      - name: Start a demo instance
+        env:
+          OSS_DEMO: "1"
+          APP_PORT: "8788"
+          DATA_DIR: ${{ runner.temp }}/demo-data
+        run: |
+          npx tsx server/index.ts > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8788/api/session; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Skill self-tests
+        run: |
+          python3 skills/ego-batch-rename-for-OSS/tests/e2e_test.py --base http://127.0.0.1:8788
+          python3 skills/ego-assemble-rename-for-OSS/tests/e2e_test.py --base http://127.0.0.1:8788
+      - name: Demo instance log
+        if: failure()
+        run: cat "$RUNNER_TEMP/demo.log" || true
