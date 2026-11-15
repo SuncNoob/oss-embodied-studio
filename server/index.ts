@@ -76,7 +76,7 @@ const guide = (c: Context) =>
 app.get('/api/guide', guide);
 app.get('/llms.txt', guide);
 
-app.get('/api/session', (c) => c.json({ authRequired: Boolean(config.password), authed: isAuthed(c) }));
+app.get('/api/session', (c) => c.json({ authRequired: Boolean(config.password), authed: isAuthed(c), demo: config.demo }));
 
 app.post('/api/login', async (c) => {
   const { password } = await c.req.json<{ password?: string }>();

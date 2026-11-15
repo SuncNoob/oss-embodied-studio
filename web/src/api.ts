@@ -42,7 +42,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
 const b = (bucket: string) => `/buckets/${encodeURIComponent(bucket)}`;
 
 export const api = {
-  session: () => request<{ authRequired: boolean; authed: boolean }>('/session'),
+  session: () => request<{ authRequired: boolean; authed: boolean; demo: boolean }>('/session'),
   login: (password: string) => request<{ ok: true }>('/login', 'POST', { password }),
   status: () => request<StatusResponse>('/status'),
   setEndpoint: (mode: EndpointMode) => request<StatusResponse>('/endpoint', 'PUT', { mode }),

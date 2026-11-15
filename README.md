@@ -91,6 +91,26 @@ python3 skills/ego-batch-rename-for-OSS/tests/e2e_test.py --base http://127.0.0.
 
 > 边界：左右眼帧数差、首帧时间一致性、序列号一致性、拷贝截断这类**内容级**验收，OSS 侧不下载大文件、不会自动做；需要时把对象下载到本地再跑本地版 skill 的 `check_naming.py`。
 
+## EGO 组装改名 skill
+
+[`skills/ego-assemble-rename-for-OSS/`](skills/ego-assemble-rename-for-OSS/) 处理的是采集 APP 刚上传完的原始目录：以 EGO 头环会话为基准，把分散在其他目录的腕戴相机片段配对进同一个会话，并在同一次发布里按对客规范命名，落成 `delivery/<会话名>/`。目录已经整理成 `ego/ + wrist_left/ + wrist_right/`、只需要改名时，用上面的 `ego-batch-rename-for-OSS`。
+
+```bash
+S=skills/ego-assemble-rename-for-OSS/scripts/ego_oss_assemble.py
+
+python3 $S check --base $BASE --bucket <bucket> --prefix <站点根>/
+python3 $S plan  --base $BASE --bucket <bucket> --prefix <站点根>/ --out /tmp/ego-asm-plan.json
+python3 $S publish --plan /tmp/ego-asm-plan.json --apply --verify
+```
+
+`check` / `plan` 只读，`publish` 不带 `--apply` 只做预检；源对象同样一律保留。配对规则与参数见 [SKILL.md](skills/ego-assemble-rename-for-OSS/SKILL.md)。自测：
+
+```bash
+python3 skills/ego-assemble-rename-for-OSS/tests/e2e_test.py --base http://127.0.0.1:8788
+```
+
+两个 skill 的自测都会往 bucket 里写测试对象，所以开始前会先确认目标是 `OSS_DEMO=1` 的演示实例，不是就拒绝运行。
+
 ## 需要知道的行为
 
 - OSS 没有原地重命名。这里的重命名是**复制到新 key，成功后删除原对象**；目标已存在时拒绝，不会覆盖。超过 1 GB 的对象走分片复制并重新写入标签。归档类型的对象需要先解冻。

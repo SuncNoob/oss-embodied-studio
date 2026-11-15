@@ -59,6 +59,20 @@ def short(name):
     return name.replace(EGO_PREFIX, '…')
 
 
+def require_demo(base):
+    """测试会往 bucket 里写对象，只允许对 OSS_DEMO=1 的演示实例运行。"""
+    try:
+        with OPENER.open(base.rstrip('/') + '/api/session', timeout=10) as res:
+            demo = json.loads(res.read().decode('utf-8')).get('demo')
+    except (OSError, ValueError) as err:
+        print('⛔ 连不上 %s：%s' % (base, err))
+        return False
+    if demo is not True:
+        print('⛔ %s 不是 OSS_DEMO=1 的演示实例。测试会写入对象，已拒绝运行。' % base)
+        return False
+    return True
+
+
 def q(value):
     return urllib.parse.quote(value, safe='')
 
@@ -355,12 +369,14 @@ def main():
     ap.add_argument('--base', default='http://127.0.0.1:8788')
     args = ap.parse_args()
     base = args.base
+    if not require_demo(base):
+        return 2
     files, label = integrity_targets()
     before = snapshot(files)
     print('  完整性校验对象：%s' % label)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     print('=== ego-batch-rename-for-OSS 端到端自测 ===')
-    print('目标实例：%s（请确保是 OSS_DEMO=1 的演示实例）' % base)
+    print('目标实例：%s（已确认是 OSS_DEMO=1 的演示实例）' % base)
     print('批次戳：%s' % stamp)
     try:
         case_sliced(base, stamp)

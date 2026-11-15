@@ -33,10 +33,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.join(os.path.dirname(HERE), 'scripts', 'ego_oss_assemble.py')
-ORIGINAL_SKILLS = [
-    os.path.expanduser('~/.workbuddy/skills/ego-batch-rename'),
-    os.path.expanduser('~/.workbuddy/skills/ego-batch-rename-for-OSS'),
-]
+SKILLS_ROOT = os.path.dirname(os.path.dirname(HERE))
+INSTALLED_ROOT = os.path.expanduser('~/.workbuddy/skills')
 ORIGINAL_FILES = [
     ('ego-batch-rename', 'SKILL.md'), ('ego-batch-rename', 'scripts/check_naming.py'),
     ('ego-batch-rename-for-OSS', 'SKILL.md'),
@@ -47,6 +45,41 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 RESULTS = []
 STATE = {}
+
+
+def integrity_targets():
+    """要校验「测试期间未被改动」的原 skill 文件，返回 {显示名: 路径}。
+
+    装了原 skill 就校验安装目录里的文件；没装（例如刚 clone 本仓库）则校验
+    仓库里的同名文件，两处都没有的跳过，保证测试在任意机器上都能独立运行。
+    """
+    out = {}
+    for skill, rel in ORIGINAL_FILES:
+        for root in (INSTALLED_ROOT, SKILLS_ROOT):
+            path = os.path.join(root, skill, rel)
+            if os.path.isfile(path):
+                out['%s/%s' % (skill, rel)] = path
+                break
+    return out
+
+
+def sha256_of(path):
+    with open(path, 'rb') as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def require_demo(base):
+    """测试会往 bucket 里写对象，只允许对 OSS_DEMO=1 的演示实例运行。"""
+    try:
+        with OPENER.open(base.rstrip('/') + '/api/session', timeout=10) as res:
+            demo = json.loads(res.read().decode('utf-8')).get('demo')
+    except (OSError, ValueError) as err:
+        print('⛔ 连不上 %s：%s' % (base, err))
+        return False
+    if demo is not True:
+        print('⛔ %s 不是 OSS_DEMO=1 的演示实例。测试会写入对象，已拒绝运行。' % base)
+        return False
+    return True
 
 
 def q(value):
@@ -174,11 +207,10 @@ def main():
     args = ap.parse_args()
     base = args.base
 
-    before = {}
-    for skill, rel in ORIGINAL_FILES:
-        path = os.path.join(os.path.expanduser('~/.workbuddy/skills'), skill, rel)
-        with open(path, 'rb') as fh:
-            before[(skill, rel)] = hashlib.sha256(fh.read()).hexdigest()
+    if not require_demo(base):
+        return 2
+    originals = integrity_targets()
+    before = {label: sha256_of(path) for label, path in originals.items()}
 
     stamp = time.strftime('%Y%m%d-%H%M%S')
     site = '_ego_asm_selftest_%s/' % stamp
@@ -188,7 +220,7 @@ def main():
     plan_path = '/tmp/ego-asm-selftest-%s.json' % stamp
 
     print('=== ego-assemble-rename-for-OSS 端到端自测 ===')
-    print('目标实例：%s（请确保是 OSS_DEMO=1 的演示实例）' % base)
+    print('目标实例：%s（已确认是 OSS_DEMO=1 的演示实例）' % base)
     print('站点根：%s' % site)
 
     # ---- 种子 ----
@@ -311,11 +343,8 @@ def main():
     check('digest' in out, '站点源变化后旧计划被拒绝（site_digest 校验）')
 
     print('\n【用例 6】原 skill 不受影响')
-    for skill, rel in ORIGINAL_FILES:
-        path = os.path.join(os.path.expanduser('~/.workbuddy/skills'), skill, rel)
-        with open(path, 'rb') as fh:
-            check(before[(skill, rel)] == hashlib.sha256(fh.read()).hexdigest(),
-                  '%s/%s sha256 前后一致' % (skill, rel))
+    for label, path in originals.items():
+        check(before[label] == sha256_of(path), '%s sha256 前后一致' % label)
 
     passed = sum(1 for ok, _ in RESULTS if ok)
     print('\n=== 汇总：%d/%d 项通过 ===' % (passed, len(RESULTS)))
