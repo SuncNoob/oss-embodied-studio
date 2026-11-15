@@ -67,7 +67,7 @@ python3 $S links --delivery-id <交付记录id> [--expires 604800] [--out /tmp/l
 |---|---|---|---|
 | 站点根 | `<站点><员工代码>`，如 `MAIN_3files` | — | — |
 | EGO 会话目录 | `EGO_<站点>_<员工>_<YYYYMMDD>_<HHMMSS>[_附加]`（大小写不敏感） | 目录名即交付根名 | 交付根名沿用 |
-| `meta_*.json` | 每会话 1 个；**设备录制元数据** | `device.name`（EGO/EGO-4B）、`files`（角色→相对路径）、`recording.start_time`、`statistics.video_*_frame_count` | ✅ `metadata/meta.json` |
+| `meta_*.json` | 每会话 1 个；**设备录制元数据** | `device.name`（EGO/EGO-4B）、`files`（角色→相对路径）、`recording.start_time`、`statistics.video_*_frame_count` | ✅ `ego/ego_meta.json` |
 | `_upload_info.json` | 每会话 1 个；**APP 上传态** | `session`、`taskNote`、`fileCount` | ❌ 不交付（R16） |
 | `Wrist_…/_manifest.json` | 每文件夹 1 个；**APP 上传态** | `wrist`、`files[].name/durationMs/objectKey` | ❌ 不交付（R16） |
 | `Wrist_…/*.MP4` | 片段文件 | 文件名内 14 位时间戳 | ✅ 按配对结果交付 |
@@ -102,7 +102,7 @@ python3 $S links --delivery-id <交付记录id> [--expires 604800] [--out /tmp/l
 | `audio` / `audio_pts` | `ego_audio_0001.wav` / `ego_audio_0001_pts.csv`（无段号则整段 `ego_audio.wav`） |
 | `imu` | `ego_imu_0001.csv`（无段号则 `ego_imu.csv`） |
 | `calibration_camera` / `calibration_imu` | `ego_calibration_camera.yaml` / `ego_calibration_imu.yaml`（四目 `params_*` 文件名不同，角色名一致） |
-| `meta_*.json` | `metadata/meta.json` |
+| `meta_*.json` | `ego/ego_meta.json` |
 
 **四目额外 4 角色：**
 
@@ -124,8 +124,8 @@ python3 $S links --delivery-id <交付记录id> [--expires 604800] [--out /tmp/l
 - `meta_*.json` 必须恰好 1 个，`start_time` 可解析（否则阻塞）；
 - 会话内 `meta.files` 未登记的对象 = 白名单外（阻塞；`_upload_info.json` 除外，见 R16）；
 - 目标名重复（跨批次也不允许撞交付 key）= 阻塞；
-- R16：`items[]` 不得出现 `_upload_info.json` / `_manifest.json` 作为 source，
-  也不得出现 `metadata/upload_info.json` 作为 target；**只在清单层排除，不删源**。
+- R16：`items[]` 不得出现 `_upload_info.json` / `_manifest.json` 作为 source；
+  这两个文件也绝不作为任何 target（本就不在映射表内）；**只在清单层排除，不删源**。
 
 ## 操作纪律（红线）
 

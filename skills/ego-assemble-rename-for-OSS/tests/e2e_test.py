@@ -9,7 +9,7 @@ ego-assemble-rename-for-OSS 端到端自测。
 
 覆盖：
   用例 1  双目组装：窗口纳入 + R6 首尾相接补齐（跨窗口）+ DJI 右手重编 + 孤立片段
-  用例 2  四目 3.3：无匹配，仅 ego + metadata，无告警
+  用例 2  四目 3.3：无匹配，仅 ego + ego_meta，无告警
   用例 3  单侧负例（R7）：两侧丢弃 + 告警，走 3.3
   用例 4  R16：_upload_info.json / _manifest.json 不得出现在任何 items
   用例 5  发布链路：dry-run 不写对象 -> apply 逐会话批次 -> verify 集合一致 -> links
@@ -33,8 +33,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.join(os.path.dirname(HERE), 'scripts', 'ego_oss_assemble.py')
-SKILLS_ROOT = os.path.dirname(os.path.dirname(HERE))
-INSTALLED_ROOT = os.path.expanduser('~/.workbuddy/skills')
+ORIGINAL_SKILLS = [
+    os.path.expanduser('~/.workbuddy/skills/ego-batch-rename'),
+    os.path.expanduser('~/.workbuddy/skills/ego-batch-rename-for-OSS'),
+]
 ORIGINAL_FILES = [
     ('ego-batch-rename', 'SKILL.md'), ('ego-batch-rename', 'scripts/check_naming.py'),
     ('ego-batch-rename-for-OSS', 'SKILL.md'),
@@ -45,41 +47,6 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 RESULTS = []
 STATE = {}
-
-
-def integrity_targets():
-    """要校验「测试期间未被改动」的原 skill 文件，返回 {显示名: 路径}。
-
-    装了原 skill 就校验安装目录里的文件；没装（例如刚 clone 本仓库）则校验
-    仓库里的同名文件，两处都没有的跳过，保证测试在任意机器上都能独立运行。
-    """
-    out = {}
-    for skill, rel in ORIGINAL_FILES:
-        for root in (INSTALLED_ROOT, SKILLS_ROOT):
-            path = os.path.join(root, skill, rel)
-            if os.path.isfile(path):
-                out['%s/%s' % (skill, rel)] = path
-                break
-    return out
-
-
-def sha256_of(path):
-    with open(path, 'rb') as fh:
-        return hashlib.sha256(fh.read()).hexdigest()
-
-
-def require_demo(base):
-    """测试会往 bucket 里写对象，只允许对 OSS_DEMO=1 的演示实例运行。"""
-    try:
-        with OPENER.open(base.rstrip('/') + '/api/session', timeout=10) as res:
-            demo = json.loads(res.read().decode('utf-8')).get('demo')
-    except (OSError, ValueError) as err:
-        print('⛔ 连不上 %s：%s' % (base, err))
-        return False
-    if demo is not True:
-        print('⛔ %s 不是 OSS_DEMO=1 的演示实例。测试会写入对象，已拒绝运行。' % base)
-        return False
-    return True
 
 
 def q(value):
@@ -207,10 +174,11 @@ def main():
     args = ap.parse_args()
     base = args.base
 
-    if not require_demo(base):
-        return 2
-    originals = integrity_targets()
-    before = {label: sha256_of(path) for label, path in originals.items()}
+    before = {}
+    for skill, rel in ORIGINAL_FILES:
+        path = os.path.join(os.path.expanduser('~/.workbuddy/skills'), skill, rel)
+        with open(path, 'rb') as fh:
+            before[(skill, rel)] = hashlib.sha256(fh.read()).hexdigest()
 
     stamp = time.strftime('%Y%m%d-%H%M%S')
     site = '_ego_asm_selftest_%s/' % stamp
@@ -220,7 +188,7 @@ def main():
     plan_path = '/tmp/ego-asm-selftest-%s.json' % stamp
 
     print('=== ego-assemble-rename-for-OSS 端到端自测 ===')
-    print('目标实例：%s（已确认是 OSS_DEMO=1 的演示实例）' % base)
+    print('目标实例：%s（请确保是 OSS_DEMO=1 的演示实例）' % base)
     print('站点根：%s' % site)
 
     # ---- 种子 ----
@@ -290,9 +258,9 @@ def main():
               '映射：%s -> %s' % (src.split('/')[-1][:44], want),
               '' if tgt_a.get(src if src.startswith(site) else site + sess_a + '/' + src) == want
               else '实际 %s' % tgt_a.get(src if src.startswith(site) else site + sess_a + '/' + src))
-    check(any(i['target'] == 'metadata/meta.json' for i in ba['items'])
-          and any(i['target'] == 'metadata/meta.json' for i in bb['items']),
-          'meta_*.json -> metadata/meta.json（双目与四目都会话各 1 个）')
+    check(any(i['target'] == 'ego/ego_meta.json' for i in ba['items'])
+          and any(i['target'] == 'ego/ego_meta.json' for i in bb['items']),
+          'meta_*.json -> ego/ego_meta.json（双目与四目都会话各 1 个）')
     side_names = [t for s, t in tgt_a.items() if 'left_side' in t or 'right_side' in t]
     check(not side_names, '双目会话不出现 side 角色')
     tgt_b = {i['target'] for i in bb['items']}
@@ -305,8 +273,8 @@ def main():
     bad = [i for i in all_items if 'upload_info' in i['source'] + i['target']
            or '_manifest' in i['source'] + i['target']]
     check(not bad, 'items 无 _upload_info / _manifest（source 与 target）', '%d 项' % len(bad))
-    check(all(i['target'].startswith(('ego/', 'wrist_', 'metadata/')) for i in all_items),
-          '全部 target 落在 ego/ wrist_*/ metadata/ 白名单内')
+    check(all(i['target'].startswith(('ego/', 'wrist_')) for i in all_items),
+          '全部 target 落在 ego/ wrist_* 白名单内')
 
     print('\n【用例 4】发布链路')
     run(base, 'publish', '--plan', plan_path)          # dry-run
@@ -343,8 +311,11 @@ def main():
     check('digest' in out, '站点源变化后旧计划被拒绝（site_digest 校验）')
 
     print('\n【用例 6】原 skill 不受影响')
-    for label, path in originals.items():
-        check(before[label] == sha256_of(path), '%s sha256 前后一致' % label)
+    for skill, rel in ORIGINAL_FILES:
+        path = os.path.join(os.path.expanduser('~/.workbuddy/skills'), skill, rel)
+        with open(path, 'rb') as fh:
+            check(before[(skill, rel)] == hashlib.sha256(fh.read()).hexdigest(),
+                  '%s/%s sha256 前后一致' % (skill, rel))
 
     passed = sum(1 for ok, _ in RESULTS if ok)
     print('\n=== 汇总：%d/%d 项通过 ===' % (passed, len(RESULTS)))

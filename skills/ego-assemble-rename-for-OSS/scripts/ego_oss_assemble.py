@@ -355,9 +355,9 @@ def analyze_session(base, bucket, session_name, objs, clips, sizes,
     recording = meta.get('recording') or {}
     statistics = meta.get('statistics') or {}
 
-    # ---- ego/ 角色 -> 客户规范名（R12）+ metadata/meta.json ----
-    items = [{'source': metas[0], 'target': 'metadata/meta.json', 'role': 'meta',
-              'size': sizes.get(metas[0], 0), 'part': 'metadata'}]
+    # ---- ego/ 角色 -> 客户规范名（R12）+ ego/ego_meta.json（R-04 修订：meta 归 ego/）----
+    items = [{'source': metas[0], 'target': 'ego/ego_meta.json', 'role': 'meta',
+              'size': sizes.get(metas[0], 0), 'part': 'ego'}]
     covered = {metas[0]}
     unknown = sorted(set(files_map) - roles)
     if unknown:
