@@ -93,7 +93,112 @@ export const api = {
     request<{ url: string }>(`${b(bucket)}/link`, 'POST', { key, expires }).then((r) => r.url),
   rawUrl: (bucket: string, key: string, download = false) =>
     `/api${b(bucket)}/raw?key=${encodeURIComponent(key)}${download ? '&download=1' : ''}`,
+
+  // ---- 交付规则包（profile）与只读清单 ----
+  profiles: () =>
+    request<{ profiles: ProfileSummary[] }>('/profiles').then((r) => r.profiles),
+  profile: (id: string, version: string) =>
+    request<{ profile: ProfileDetail }>(`/profiles/${encodeURIComponent(id)}/${encodeURIComponent(version)}`).then((r) => r.profile),
+  assemblePlan: (bucket: string, req: AssemblePlanRequest) =>
+    request<AssemblePlanResponse>(`${b(bucket)}/assemble-plan`, 'POST', req),
+  renamePlan: (bucket: string, req: RenamePlanRequest) =>
+    request<RenamePlanResponse>(`${b(bucket)}/rename-plan`, 'POST', req),
 };
+
+/** 规则包摘要（GET /api/profiles） */
+export interface ProfileSummary {
+  profileId: string;
+  version: string;
+  mode: 'assemble' | 'rename' | 'passthrough';
+  customer: string;
+  label: string;
+  status: 'frozen' | 'draft';
+  hash: string;
+}
+
+/** 规则包全文（GET /api/profiles/:id/:ver）——前端只用到展示字段 */
+export interface ProfileDetail extends ProfileSummary {
+  note?: string;
+  validation: string[];
+  structure: Record<string, unknown>;
+  matching?: Record<string, unknown>;
+  naming?: Record<string, unknown>;
+  scope: Record<string, unknown>;
+}
+
+export interface AssemblePlanRequest {
+  sitePrefix: string;
+  deliveryRoot: string;
+  windowS?: number;
+  gapLimitS?: number;
+}
+
+export interface RenamePlanRequest {
+  profileId?: string;
+  sessionPrefix: string;
+  deliveryPrefix: string;
+}
+
+/** 清单里的一个待发布项；可直接喂给 api.publish */
+export interface PlanItem {
+  source: string;
+  target: string;
+  role?: string;
+  size?: number;
+  part?: string;
+}
+
+export interface AssemblePlanResponse {
+  plan: {
+    version: number;
+    kind: string;
+    sitePrefix: string;
+    siteDigest: string;
+    batches: {
+      session: string;
+      device: string | null;
+      branch: string | null;
+      deliveryPrefix: string;
+      digest: string;
+      items: PlanItem[];
+      warnings: string[];
+      notes: string[];
+    }[];
+    warnings: string[];
+    notes: string[];
+    orphans: string[];
+  } | null;
+  sessions: {
+    session: string; device: string | null; branch: string | null;
+    items: number; blocking: string[]; warnings: string[]; notes: string[];
+    pairDetail: Record<string, string[]>;
+  }[];
+  orphans: string[];
+  warnings: string[];
+  notes: string[];
+  blocking: string[];
+}
+
+export interface RenamePlanResponse {
+  plan: {
+    version: number;
+    kind: string;
+    sessionPrefix: string;
+    deliveryPrefix: string;
+    digest: string;
+    items: PlanItem[];
+    warnings: string[];
+    notes: string[];
+  } | null;
+  result: {
+    blocking: string[];
+    warnings: string[];
+    notes: string[];
+    renames: [string, string][];
+    extras: string[];
+    files: number;
+  };
+}
 
 /** 等后台任务跑完 */
 export async function waitForJob(job: JobState, onProgress?: (job: JobState) => void): Promise<JobState> {

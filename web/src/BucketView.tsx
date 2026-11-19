@@ -1,7 +1,8 @@
-import { ChevronRight, FolderTree, Loader2, PackageCheck, RefreshCw, Send, Tags as TagsIcon, UploadCloud, Wand2, X } from 'lucide-react';
+import { ChevronRight, ClipboardList, FolderTree, Loader2, PackageCheck, RefreshCw, Send, Tags as TagsIcon, UploadCloud, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BucketInfo, ObjectItem, Tags } from '../../shared/types';
 import { api } from './api';
+import { AssemblyPanel } from './AssemblyPanel';
 import { DeliveriesDialog, PublishDialog } from './Delivery';
 import { DetailPanel } from './DetailPanel';
 import { buildFacets, isTagQueryActive, matchTags, toggleTagValue } from '../../shared/tag-filter';
@@ -65,7 +66,7 @@ export function BucketView({ bucket, epoch, active }: { bucket: BucketInfo; epoc
   const [tagPanel, setTagPanel] = useState(readPanelPref);
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'tag' | 'rename' | 'upload' | 'publish' | 'deliveries' | null>(null);
+  const [dialog, setDialog] = useState<'tag' | 'rename' | 'upload' | 'publish' | 'deliveries' | 'assembly' | null>(null);
   const [dropped, setDropped] = useState<UploadItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [tick, setTick] = useState(0);
@@ -356,6 +357,9 @@ export function BucketView({ bucket, epoch, active }: { bucket: BucketInfo; epoc
             <UploadCloud size={13} />
             上传
           </Button>
+          <IconButton label="交付清单（按规则包组装）" onClick={() => setDialog('assembly')}>
+            <ClipboardList size={14} />
+          </IconButton>
           <IconButton label="交付记录" onClick={() => setDialog('deliveries')}>
             <PackageCheck size={14} />
           </IconButton>
@@ -512,6 +516,9 @@ export function BucketView({ bucket, epoch, active }: { bucket: BucketInfo; epoc
       )}
       {dialog === 'publish' && <PublishDialog bucket={bucket.name} items={selected} folders={selectedFolders} onClose={() => setDialog(null)} />}
       {dialog === 'deliveries' && <DeliveriesDialog bucket={bucket.name} onClose={() => setDialog(null)} />}
+      {dialog === 'assembly' && (
+        <AssemblyPanel bucket={bucket.name} initialPrefix={prefix} onClose={() => setDialog(null)} />
+      )}
       {dialog === 'upload' && <UploadDialog bucket={bucket.name} prefix={prefix} initial={dropped} onClose={() => setDialog(null)} />}
       {dialog === 'rename' && (
         <RenameDrawer

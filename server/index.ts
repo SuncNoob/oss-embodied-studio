@@ -10,6 +10,8 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { LINK_EXPIRY_MAX } from '../shared/delivery';
 import type { PublishItem } from '../shared/delivery';
 import { buildPlan } from './assemble';
+import { buildRenamePlan } from './rename';
+import { BUILTIN_PROFILES, getProfile, listProfiles, validateProfile } from '../shared/profiles';
 import { extOf } from '../shared/filters';
 import { BUILTIN_RULES, RuleError, invalidKeyReason, planRename } from '../shared/rules';
 import type { RenameRule, SavedRule } from '../shared/rules';
@@ -436,8 +438,59 @@ app.post('/api/buckets/:bucket/assemble-plan', async (c) => {
   });
 });
 
-app.all('/api/*', (c) => c.json({ error: { code: 'NotFound', message: '接口不存在，接口说明见 GET /api/guide' } }, 404));
+/** 只读列出可用交付规则包（profile 注册表） */
+app.get('/api/profiles', (c) => c.json({ profiles: listProfiles(BUILTIN_PROFILES) }));
 
+/** 读取单个规则包全文；不存在报 404 */
+app.get('/api/profiles/:id/:ver', (c) => {
+  const profile = getProfile(BUILTIN_PROFILES, c.req.param('id'), c.req.param('ver'));
+  if (!profile) throw new AppError(`规则包不存在：${c.req.param('id')}@${c.req.param('ver')}`);
+  const errors = validateProfile(profile);
+  if (errors.length) throw new AppError(`规则包校验失败：${errors.join('；')}`);
+  return c.json({ profile });
+});
+
+interface RenamePlanRequest {
+  profileId?: string;
+  sessionPrefix: string;
+  deliveryPrefix: string;
+}
+
+/**
+ * 只读生成规范改名清单（rename 档：Orbbec 双目纯 ego，不配对）。
+ * 不建目录、不 copy、不删源；清单交人核对后再用既有 /publish 执行。
+ */
+app.post('/api/buckets/:bucket/rename-plan', async (c) => {
+  const bucket = c.req.param('bucket');
+  const body = await c.req.json<RenamePlanRequest>();
+  if (!body.sessionPrefix) throw new AppError('缺少 sessionPrefix（会话目录前缀）');
+  if (!body.deliveryPrefix) throw new AppError('缺少 deliveryPrefix（交付根，形如 delivery/<池>/<项目>/）');
+  if (body.profileId) {
+    const profile = getProfile(BUILTIN_PROFILES, body.profileId);
+    if (!profile) throw new AppError(`规则包不存在：${body.profileId}`);
+    if (profile.mode !== 'rename') throw new AppError(`规则包 ${body.profileId} 不是 rename 档（mode=${profile.mode}）`);
+  }
+  const listed = await listObjects(bucket, { prefix: body.sessionPrefix, recursive: true, limit: MAX_BATCH });
+  const objects = listed.objects.map((o) => ({ key: o.key, size: o.size, lastModified: o.lastModified }));
+  const built = buildRenamePlan({
+    objects,
+    sessionPrefix: body.sessionPrefix,
+    deliveryPrefix: body.deliveryPrefix,
+  });
+  return c.json({
+    plan: built.plan,
+    result: {
+      blocking: built.result.blocking,
+      warnings: built.result.warnings,
+      notes: built.result.notes,
+      renames: built.result.renames,
+      extras: built.result.extras,
+      files: Object.keys(built.result.mapping).length,
+    },
+  });
+});
+
+app.all('/api/*', (c) => c.json({ error: { code: 'NotFound', message: '接口不存在，接口说明见 GET /api/guide' } }, 404));
 if (config.production) {
   app.use('/*', serveStatic({ root: './dist' }));
   app.get('*', serveStatic({ path: './dist/index.html' }));
