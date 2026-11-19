@@ -9,6 +9,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { LINK_EXPIRY_MAX } from '../shared/delivery';
 import type { PublishItem } from '../shared/delivery';
+import { buildPlan } from './assemble';
 import { extOf } from '../shared/filters';
 import { BUILTIN_RULES, RuleError, invalidKeyReason, planRename } from '../shared/rules';
 import type { RenameRule, SavedRule } from '../shared/rules';
@@ -371,6 +372,68 @@ app.get('/api/buckets/:bucket/raw', async (c) => {
     headers.set('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
   }
   return new Response(Readable.toWeb(stream) as ReadableStream, { status: res.status, headers });
+});
+
+/** 读取一个 OSS 对象的文本（meta / manifest），供组装规则使用 */
+async function readObjectText(bucket: string, key: string): Promise<string> {
+  const { stream } = await openObject(bucket, key);
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+interface AssemblePlanRequest {
+  sitePrefix: string;
+  deliveryRoot: string;
+  windowS?: number;
+  gapLimitS?: number;
+}
+
+/**
+ * 只读生成组装+改名清单：TS 移植 skill 的站点扫描 → 腕带配对 → 会话归一 → 命名。
+ * 不建目录、不 copy、不删源；把清单交人核对后再用既有 /publish 执行。
+ */
+app.post('/api/buckets/:bucket/assemble-plan', async (c) => {
+  const bucket = c.req.param('bucket');
+  const body = await c.req.json<AssemblePlanRequest>();
+  const sitePrefix = body.sitePrefix ?? '';
+  if (!sitePrefix) throw new AppError('缺少 sitePrefix（站点根前缀）');
+  if (!body.deliveryRoot) throw new AppError('缺少 deliveryRoot（交付根，形如 delivery/<池>/<项目>/）');
+
+  // 站点前缀下全量列举（组装需要一次拿全，不能分页丢对象）
+  const listed = await listObjects(bucket, { prefix: sitePrefix, recursive: true, limit: MAX_BATCH });
+  const objects = listed.objects.map((o) => ({ key: o.key, size: o.size, lastModified: o.lastModified }));
+  // buildPlan 是同步纯函数：先一次性预热所有 meta/manifest 文本，再用缓存回调计算。
+  const textCache = new Map<string, string>();
+  const readText = async (key: string): Promise<void> => {
+    if (!textCache.has(key)) textCache.set(key, await readObjectText(bucket, key));
+  };
+  const needRead = objects
+    .filter((o) => /(^|\/)(meta_[^/]*\.json|_manifest\.json)$/i.test(o.key))
+    .map((o) => o.key);
+  await Promise.all(needRead.map((key) => readText(key).catch(() => textCache.set(key, ''))));
+
+  const final = buildPlan({
+    objects,
+    sitePrefix,
+    deliveryRoot: body.deliveryRoot,
+    readMeta: (key) => textCache.get(key) ?? '',
+    readManifest: (key) => textCache.get(key) ?? '',
+    windowS: body.windowS,
+    gapLimitS: body.gapLimitS,
+  });
+  return c.json({
+    plan: final.plan,
+    sessions: final.sessions.map((s) => ({
+      session: s.session, device: s.device, branch: s.branch,
+      items: s.items.length, blocking: s.blocking, warnings: s.warnings, notes: s.notes,
+      pairDetail: s.pairDetail,
+    })),
+    orphans: final.orphans,
+    warnings: final.warnings,
+    notes: final.notes,
+    blocking: final.blocking,
+  });
 });
 
 app.all('/api/*', (c) => c.json({ error: { code: 'NotFound', message: '接口不存在，接口说明见 GET /api/guide' } }, 404));

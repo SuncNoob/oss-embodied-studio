@@ -11,5 +11,5 @@ export default defineConfig({
     strictPort: true,
     proxy: Object.fromEntries(['/api', '/llms.txt'].map((path) => [path, `http://127.0.0.1:${process.env.APP_PORT || 8787}`])),
   },
-  test: { root: '.', include: ['shared/**/*.test.ts'] },
+  test: { root: '.', include: ['shared/**/*.test.ts', 'server/**/*.test.ts'] },
 });

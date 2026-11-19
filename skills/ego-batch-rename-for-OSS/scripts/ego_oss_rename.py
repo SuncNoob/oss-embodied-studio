@@ -121,6 +121,7 @@ COMPLIANT = [
     (r'ego_imu_(\d+)\.csv', 'imu'),
     (r'ego_imu\.csv', 'imu'),
     (r'ego_capture\.json', 'capture'),
+    (r'ego_meta\.json', 'meta'),
     (r'ego_calibration_(camera|imu)\.yaml', 'calib'),
 ]
 # 设备原始名：一律以角色名模式识别，不依赖 Orbbec_Ego_<序列号>_<时间戳>_ 前缀
@@ -136,6 +137,7 @@ RAW = [
     (r'imu_(\d+)\.csv$', 'imu'),
     (r'imu\.csv$', 'imu'),
     (r'capture\.json$', 'capture'),
+    (r'meta.*\.json$', 'meta'),
     (r'calibration_(camera|imu)\.yaml$', 'calib'),
 ]
 
@@ -177,6 +179,8 @@ def ego_target(info, audio_sliced):
         return ('ego_imu_%04d' % num if num else 'ego_imu') + ext
     if role == 'capture':
         return 'ego_capture' + ext
+    if role == 'meta':
+        return 'ego_meta' + ext
     if role == 'calib':
         return 'ego_calibration_' + info['which'] + ext
     raise RuntimeError('未知角色：%s' % role)

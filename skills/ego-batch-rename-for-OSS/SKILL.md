@@ -94,6 +94,7 @@ OSS 侧取证：`POST /api/buckets/{bucket}/list`（`recursive:true`）拿到 `k
 | `ego/` 音频 pts | 同上成对 | → `ego_audio_pts.csv`（不切片）；切片：→ `ego_audio_0001_pts.csv`、`ego_audio_0002_pts.csv` |
 | `ego/` IMU | 加 `ego_` 前缀；源带编号则保留并补足 4 位 | `imu.csv` → `ego_imu.csv`；`imu_0001.csv` → `ego_imu_0001.csv` |
 | `ego/` capture 配置 | 加 `ego_` 前缀，其余原样（头带设备输出） | `capture.json` → `ego_capture.json` |
+| `ego/` meta 元数据 | 归一名为 `ego_meta.json`（与 assemble skill R-04 一致）；源 `meta*.json` 或设备原始 meta 均归入 | `meta_EGO_SN123.json` → `ego_meta.json` |
 | `ego/` 标定 | 加 `ego_` 前缀，其余原样 | → `ego_calibration_camera.yaml`、`ego_calibration_imu.yaml` |
 | 根目录 exo 视频 | `exo1.mp4`、`exo2.mp4`，**两者是并列关系、不代表特定机位**，按落盘时间先后任意编一个一致顺序即可 | `VID_20260921_102837.mp4` → `exo1.mp4` |
 | `wrist_left/`、`wrist_right/` | **多段形态**：目录内**就地**按生成时间从早到晚命名为 `1.MP4`、`2.MP4`… | `20260921102738_000001.MP4` → `1.MP4` |
@@ -137,6 +138,7 @@ OSS 侧取证：`POST /api/buckets/{bucket}/list`（`recursive:true`）拿到 `k
     ego_calibration_camera.yaml
     ego_calibration_imu.yaml
     ego_capture.json       ← 可选
+    ego_meta.json          ← 可选（orbi hard work 项目要求，2026-11-19 补）
   exo1.mp4  exo2.mp4 …     ← 或 exo1/ 目录（目录内分段按自然序拼接）
   wrist_left/  wrist_right/   ← 可选，但必须成对（多段形态）
   # 或：单段形态（每侧仅 1 个视频，客户 2026-09-26 确认并列合规）

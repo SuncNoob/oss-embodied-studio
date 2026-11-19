@@ -167,6 +167,7 @@ def seed_single(base, session):
     files += [
         'ego/%saudio.wav' % EGO_PREFIX, 'ego/%saudio_pts.csv' % EGO_PREFIX,
         'ego/%simu.csv' % EGO_PREFIX, 'ego/%scapture.json' % EGO_PREFIX,
+        'ego/metadata_test.json',
         'ego/%scalibration_camera.yaml' % EGO_PREFIX,
         'ego/%scalibration_imu.yaml' % EGO_PREFIX,
         'VID_20260922_090000.mp4', 'VID_20260922_090500.mp4',
@@ -276,6 +277,7 @@ def case_single(base, stamp):
     check(by_old.get('ego/' + EGO_PREFIX + 'audio.wav') == 'ego/ego_audio.wav', '不切片音频 -> ego_audio.wav')
     check(by_old.get('ego/' + EGO_PREFIX + 'audio_pts.csv') == 'ego/ego_audio_pts.csv', '不切片音频 pts -> ego_audio_pts.csv')
     check(by_old.get('ego/' + EGO_PREFIX + 'imu.csv') == 'ego/ego_imu.csv', '不切片 IMU 不自行编号 -> ego_imu.csv')
+    check(by_old.get('ego/metadata_test.json') == 'ego/ego_meta.json', 'meta 归一名 -> ego_meta.json（与 R-04 一致）')
     check(by_old.get('wrist_left.MP4') == 'wrist_left.MP4', '单段 wrist 保持根目录文件名（不转 1.MP4）')
     check(by_old.get('wrist_right.MP4') == 'wrist_right.MP4', '单段 wrist 左右均保持')
     check('根目录单段形态' in (run(base, 'check', '--base', base, '--bucket', BUCKET,
