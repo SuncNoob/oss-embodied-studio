@@ -23,6 +23,7 @@ import type { EndpointMode, ListRequest, ListResponse, RenameRequest, TagApplyRe
 import { config } from './config';
 import { renderGuide } from './guide';
 import { deliveryLinks, deliveryPageLink, getJob, startZip, listDeliveries, listJournal, startJob, startPublish, startRename, startUndo } from './jobs';
+import { planLocalPull, startLocalPull } from './local-pull';
 import {
   AppError,
   abortUpload,
@@ -268,6 +269,26 @@ app.post('/api/deliveries/:id/zip', async (c) => c.json(await startZip(c.req.par
 app.post('/api/deliveries/:id/page', async (c) => {
   const { expires } = await c.req.json<{ expires: number }>();
   return c.json({ url: await deliveryPageLink(c.req.param('id'), Number(expires)) });
+});
+
+/** 「下载到本机」的请求体：OSS 前缀 + 本地子目录（可选） */
+function parsePullBody(body: { prefix?: unknown; sub?: unknown }): { prefix: string; sub: string } {
+  if (typeof body.prefix !== 'string') throw new AppError('prefix 要是字符串');
+  if (body.sub !== undefined && typeof body.sub !== 'string') throw new AppError('sub 要是字符串');
+  return { prefix: body.prefix, sub: body.sub ?? '' };
+}
+
+/** 只读预演：列出会下载的文件和总大小，不改动 OSS */
+app.post('/api/buckets/:bucket/pull-local/plan', async (c) => {
+  const { prefix, sub } = parsePullBody(await c.req.json());
+  return c.json(await planLocalPull(c.req.param('bucket'), prefix, sub));
+});
+
+/** 开始下载到运行本服务的机器；进度用 GET /api/jobs/:id 查 */
+app.post('/api/buckets/:bucket/pull-local', async (c) => {
+  const { prefix, sub } = parsePullBody(await c.req.json());
+  const job = await startLocalPull(c.req.param('bucket'), prefix, sub);
+  return c.json({ jobId: job.id });
 });
 
 app.get('/api/history', async (c) => c.json({ entries: await listJournal() }));

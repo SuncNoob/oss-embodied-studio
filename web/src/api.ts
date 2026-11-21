@@ -9,6 +9,7 @@ import type {
   JournalEntry,
   ListRequest,
   ListResponse,
+  PullPlan,
   StatusResponse,
   TagApplyRequest,
   Tags,
@@ -91,6 +92,10 @@ export const api = {
     request<{ url: string }>(`/deliveries/${encodeURIComponent(id)}/page`, 'POST', { expires }).then((r) => r.url),
   fileLink: (bucket: string, key: string, expires: number) =>
     request<{ url: string }>(`${b(bucket)}/link`, 'POST', { key, expires }).then((r) => r.url),
+  pullLocalPlan: (bucket: string, prefix: string, sub: string) =>
+    request<PullPlan>(`${b(bucket)}/pull-local/plan`, 'POST', { prefix, sub }),
+  pullLocalStart: (bucket: string, prefix: string, sub: string) =>
+    request<{ jobId: string }>(`${b(bucket)}/pull-local`, 'POST', { prefix, sub }).then((r) => r.jobId),
   rawUrl: (bucket: string, key: string, download = false) =>
     `/api${b(bucket)}/raw?key=${encodeURIComponent(key)}${download ? '&download=1' : ''}`,
 

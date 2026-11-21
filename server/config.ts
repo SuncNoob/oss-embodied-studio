@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import type { EndpointMode } from '../shared/types';
 
@@ -35,5 +36,7 @@ export const config = {
   port: Number(env.APP_PORT) || 8787,
   password: env.APP_PASSWORD || '',
   dataDir: path.resolve(env.DATA_DIR?.trim() || 'data'),
+  /** 「下载到本机」的落盘根目录：OSS 前缀下的文件保留相对结构放在这里面 */
+  localDownloadRoot: path.resolve(env.LOCAL_DOWNLOAD_ROOT?.trim() || path.join(os.homedir(), 'Downloads', 'oss-studio')),
   production: env.NODE_ENV === 'production',
 };

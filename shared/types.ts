@@ -76,7 +76,7 @@ export interface StatusResponse {
 
 export interface JobState {
   id: string;
-  kind: 'tag' | 'rename' | 'undo' | 'publish' | 'zip';
+  kind: 'tag' | 'rename' | 'undo' | 'publish' | 'zip' | 'pull';
   status: 'running' | 'done';
   total: number;
   done: number;
@@ -84,6 +84,12 @@ export interface JobState {
   errors: { key: string; message: string }[];
   journalId?: string;
   deliveryId?: string;
+  /** pull 任务：已完成文件的字节数（含跳过的） */
+  bytesDone?: number;
+  /** pull 任务：全部文件的字节数 */
+  bytesTotal?: number;
+  /** pull 任务：本地已存在且大小相同而跳过的文件数 */
+  skipped?: number;
 }
 
 export interface TagApplyRequest {
@@ -130,6 +136,25 @@ export interface DeliveryLinks {
   links: DeliveryLink[];
   /** 打包过才有 */
   zip: { size: number; url: string } | null;
+}
+
+/** 「下载到本机」预演里的一个文件 */
+export interface PullPlanFile {
+  /** OSS 对象 key */
+  key: string;
+  /** 相对 prefix 的路径，已经过 Windows 安全化处理 */
+  rel: string;
+  size: number;
+}
+
+/** 「下载到本机」的只读预演结果 */
+export interface PullPlan {
+  /** 本地下载根目录（LOCAL_DOWNLOAD_ROOT） */
+  root: string;
+  /** 本次落盘的目标目录（root + sub） */
+  target: string;
+  files: PullPlanFile[];
+  totalBytes: number;
 }
 
 /** OSS 对象标签的合法字符：字母、数字、空格和 + - = . _ : / */

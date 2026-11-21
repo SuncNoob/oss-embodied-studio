@@ -49,6 +49,8 @@ export function renderGuide({ base, authRequired, maxBatch }: { base: string; au
 | \`POST /api/deliveries/{id}/links\` | 这次交付每个文件的下载链接 |
 | \`POST /api/deliveries/{id}/zip\` | 打成一个 zip，返回任务 |
 | \`POST /api/deliveries/{id}/page\` | 总链接：一个包含全部链接的下载页 |
+| \`POST /api/buckets/{bucket}/pull-local/plan\` | 预演「下载到本机」：要下载哪些文件、落在哪个目录、总大小，只读 |
+| \`POST /api/buckets/{bucket}/pull-local\` | 把前缀下的文件下载到运行本服务的这台机器，返回任务 |
 | \`POST /api/buckets/{bucket}/link\` | 单个文件的下载链接，\`{"key","expires"}\` |
 | \`GET /api/buckets/{bucket}/raw?key=…\` | 读文件内容，支持 \`Range\`；加 \`&download=1\` 按附件下载 |
 | \`GET /api/jobs/{id}?wait=30\` | 任务进度 |
@@ -132,5 +134,23 @@ ${curl('/api/deliveries/{deliveryId}/links', `{"expires":${LINK_EXPIRY_MAX},"tag
 返回 \`{"links":[{"key","size","url","source","tags"}],"zip":{"size","url"}|null}\`。\`expires\` 是秒，60 到 ${LINK_EXPIRY_MAX}（7 天）。链接指向公网，过期后重新请求即可。
 
 \`/page\` 返回的总链接是一个 HTML 下载页，里面 \`id\` 为 \`manifest\` 的 script 标签是同一份内容的 JSON（格式 \`${MANIFEST_SCHEMA}\`）：\`{"schema","name","expiresAt","zip","files":[{"path","size","url","source","tags"}]}\`。
-`;
+
+## 下载到本机
+
+给运行本服务的那台机器（云电脑 / ECS）整目录拉数据时用这个，不产生 OSS 副本、不占额外存储：
+
+\`\`\`bash
+${curl('/api/buckets/{bucket}/pull-local/plan', '{"prefix":"delivery/batch_01/","sub":"batch_01"}')}
+\`\`\`
+
+预演返回 \`{"root","target","files":[{"key","rel","size"}],"totalBytes"}\`：\`root\` 是落盘根目录（\`LOCAL_DOWNLOAD_ROOT\`，默认 \`~/Downloads/oss-studio\`），\`target\` 是本次目录（\`root\` 加 \`sub\`），\`rel\` 是相对 \`target\` 的路径。
+
+\`\`\`bash
+${curl('/api/buckets/{bucket}/pull-local', '{"prefix":"delivery/batch_01/","sub":"batch_01"}')}
+\`\`\`
+
+- 返回 \`{"jobId"}\`，用 \`GET /api/jobs/{jobId}\` 看进度：\`total\`/\`done\` 是文件数，\`bytesTotal\`/\`bytesDone\` 是字节，\`skipped\` 是本地已存在且大小相同而跳过的数量，\`failed\` 与 \`errors\` 是失败项。
+- 只读 OSS，不写不删；\`_download/\`（下载页与 zip）自动排除。重复调用同一个前缀就是续传：下好的文件按大小跳过。
+- \`sub\` 只能是 \`root\` 下面的相对子目录：\`..\`、绝对路径、盘符、UNC 都会被拒绝（\`InvalidPath\`）；对象名里 Windows 不允许的字符换成 \`_\`。
+`
 }

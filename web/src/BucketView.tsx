@@ -1,10 +1,11 @@
-import { ChevronRight, ClipboardList, FolderTree, Loader2, PackageCheck, RefreshCw, Send, Tags as TagsIcon, UploadCloud, Wand2, X } from 'lucide-react';
+import { ChevronRight, ClipboardList, FolderTree, HardDriveDownload, Loader2, PackageCheck, RefreshCw, Send, Tags as TagsIcon, UploadCloud, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BucketInfo, ObjectItem, Tags } from '../../shared/types';
 import { api } from './api';
 import { AssemblyPanel } from './AssemblyPanel';
 import { DeliveriesDialog, PublishDialog } from './Delivery';
 import { DetailPanel } from './DetailPanel';
+import { LocalPullDialog } from './LocalPullDialog';
 import { buildFacets, isTagQueryActive, matchTags, toggleTagValue } from '../../shared/tag-filter';
 import { TAG_SCHEMA } from '../../shared/tag-schema';
 import { EMPTY_FILTER, FilterBar, toListFilter } from './FilterBar';
@@ -66,7 +67,7 @@ export function BucketView({ bucket, epoch, active }: { bucket: BucketInfo; epoc
   const [tagPanel, setTagPanel] = useState(readPanelPref);
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'tag' | 'rename' | 'upload' | 'publish' | 'deliveries' | 'assembly' | null>(null);
+  const [dialog, setDialog] = useState<'tag' | 'rename' | 'upload' | 'publish' | 'deliveries' | 'assembly' | 'localPull' | null>(null);
   const [dropped, setDropped] = useState<UploadItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [tick, setTick] = useState(0);
@@ -363,6 +364,9 @@ export function BucketView({ bucket, epoch, active }: { bucket: BucketInfo; epoc
           <IconButton label="交付记录" onClick={() => setDialog('deliveries')}>
             <PackageCheck size={14} />
           </IconButton>
+          <IconButton label="下载到本机" onClick={() => setDialog('localPull')}>
+            <HardDriveDownload size={14} />
+          </IconButton>
           <IconButton label="刷新" onClick={refresh}>
             <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />
           </IconButton>
@@ -518,6 +522,9 @@ export function BucketView({ bucket, epoch, active }: { bucket: BucketInfo; epoc
       {dialog === 'deliveries' && <DeliveriesDialog bucket={bucket.name} onClose={() => setDialog(null)} />}
       {dialog === 'assembly' && (
         <AssemblyPanel bucket={bucket.name} initialPrefix={prefix} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'localPull' && (
+        <LocalPullDialog bucket={bucket.name} initialPrefix={prefix} onClose={() => setDialog(null)} />
       )}
       {dialog === 'upload' && <UploadDialog bucket={bucket.name} prefix={prefix} initial={dropped} onClose={() => setDialog(null)} />}
       {dialog === 'rename' && (
