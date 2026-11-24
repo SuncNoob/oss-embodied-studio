@@ -1,5 +1,6 @@
 import { AlertTriangle, Check, ClipboardList, FileText, Info, Loader2, LockKeyhole, Send, ShieldCheck } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { assemblePublishItems } from '../../shared/delivery';
 import type { JobState } from '../../shared/types';
 import {
   api,
@@ -20,7 +21,10 @@ const PREFIX_HINT: Record<ProfileSummary['mode'], string> = {
 };
 
 interface ViewModel {
+  /** 展示用的清单项（target 是会话内相对路径） */
   items: PlanItem[];
+  /** 发布用的清单项：补上会话子目录，避免多会话同名文件撞交付 key */
+  publishItems: { source: string; target: string }[];
   digest: string;
   groups: { title: string; sub: string; items: PlanItem[] }[];
   warnings: string[];
@@ -31,13 +35,15 @@ interface ViewModel {
 /** 把后端返回的只读清单归一成统一的展示模型 */
 function toViewModel(profile: ProfileDetail, assemble: AssemblePlanResponse | null, rename: RenamePlanResponse | null): ViewModel | null {
   if (assemble) {
-    const groups = (assemble.plan?.batches ?? []).map((b) => ({
+    const batches = assemble.plan?.batches ?? [];
+    const groups = batches.map((b) => ({
       title: b.session,
       sub: `${b.branch ?? '—'} · ${b.device ?? '未知设备'} · ${b.items.length} 文件 · ${b.deliveryPrefix}`,
       items: b.items,
     }));
     return {
       items: groups.flatMap((g) => g.items),
+      publishItems: assemblePublishItems(batches),
       digest: assemble.plan?.siteDigest ?? '',
       groups,
       warnings: [...assemble.warnings, ...(assemble.plan?.warnings ?? [])],
@@ -57,6 +63,8 @@ function toViewModel(profile: ProfileDetail, assemble: AssemblePlanResponse | nu
     ].filter((g) => g.items.length);
     return {
       items,
+      // rename 档是单会话，target 已含完整相对目录，原样发布
+      publishItems: items.map((i) => ({ source: i.source, target: i.target })),
       digest: rename.plan?.digest ?? '',
       groups,
       warnings: [...rename.result.warnings, ...(rename.plan?.warnings ?? [])],
@@ -135,8 +143,8 @@ export function AssemblyPanel({ bucket, initialPrefix, onClose }: { bucket: stri
     if (!vm || !vm.items.length || vm.blocking.length || locked) return;
     setError('');
     try {
-      const items = vm.items.map((i) => ({ source: i.source, target: i.target }));
-      const started = await api.publish(bucket, deliveryRoot, items);
+      // 用带会话子目录的 target 发布：交付根 + 会话名/ + target 才等于规则层算的交付 key
+      const started = await api.publish(bucket, deliveryRoot, vm.publishItems);
       setJob(started);
       setJob(await waitForJob(started, setJob));
       window.dispatchEvent(new Event('oes:refresh'));

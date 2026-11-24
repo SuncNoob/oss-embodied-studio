@@ -68,6 +68,27 @@ export function normalizeTarget(input: string): string | null {
   return parts.join('/');
 }
 
+/** 组装清单里的一个批次：会话名 + 该会话的源→相对目标 */
+export interface AssembleBatchLike {
+  session: string;
+  items: { source: string; target: string }[];
+}
+
+/**
+ * 把组装清单的每一项补上会话子目录，得到发布时相对交付根的路径。
+ * 规则层按 `交付根 + 会话名/ + target` 算交付 key；清单里的 target 只是会话内相对路径
+ * （各会话都有 `ego/ego_meta.json`），发布时必须带会话名，否则多个会话会撞到同一个交付 key。
+ */
+export function assemblePublishItems(batches: AssembleBatchLike[]): { source: string; target: string }[] {
+  return batches.flatMap((batch) => {
+    const dir = normalizeTarget(batch.session);
+    return batch.items.map((item) => ({
+      source: item.source,
+      target: dir ? `${dir}/${item.target}` : item.target,
+    }));
+  });
+}
+
 /** 包含它的各级文件夹，最近的在前：`a/b/c.mp4` → `a/b/`、`a/` */
 function ancestorFolders(source: string): string[] {
   const out: string[] = [];
