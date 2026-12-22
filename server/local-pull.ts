@@ -120,10 +120,15 @@ export async function planLocalPull(bucket: string, rawPrefix: string, sub = '',
 
 /**
  * 把一个对象写进 target：先写 target.part，写完原子改名成正式文件（不会留下一半的正式文件）；
- * 本地已存在且字节大小相同则跳过。失败时清掉自己的 .part 再抛出，不影响其它文件。
- * 返回是否跳过。
+ * 本地已存在且字节大小相同则跳过。失败或取消时清掉自己的 .part 再抛出，不影响其它文件。
+ * 返回是否跳过。signal 中止时中断传输流并清理 .part。
  */
-async function saveObject(target: string, file: { key: string; size: number }, open: () => Promise<{ stream: Readable }>): Promise<boolean> {
+async function saveObject(
+  target: string,
+  file: { key: string; size: number },
+  open: () => Promise<{ stream: Readable }>,
+  signal?: AbortSignal,
+): Promise<boolean> {
   try {
     if ((await stat(target)).size === file.size) return true;
   } catch {
@@ -133,7 +138,7 @@ async function saveObject(target: string, file: { key: string; size: number }, o
   try {
     await mkdir(path.dirname(part), { recursive: true });
     const { stream } = await open();
-    await pipeline(stream, createWriteStream(part));
+    await pipeline(stream, createWriteStream(part), signal ? { signal } : undefined);
     await rename(part, target);
     return false;
   } catch (err) {
@@ -158,12 +163,27 @@ export async function startLocalPull(bucket: string, rawPrefix: string, sub = ''
   }
   // startJob 在同一个同步栈里返回；worker 里第一行就会 await，轮到它继续时 ref.job 一定已赋值
   const ref: { job?: JobState } = {};
-  const job = startJob('pull', plan.files, PULL_CONCURRENCY, (f) => f.key, async (f) => {
-    const skipped = await saveObject(targets.get(f.key)!, f, () => download(bucket, f.key));
-    const current = ref.job!;
-    current.bytesDone = (current.bytesDone ?? 0) + f.size;
-    if (skipped) current.skipped = (current.skipped ?? 0) + 1;
-  });
+  const job = startJob(
+    'pull',
+    plan.files,
+    PULL_CONCURRENCY,
+    (f) => f.key,
+    async (f, signal) => {
+      const skipped = await saveObject(targets.get(f.key)!, f, () => download(bucket, f.key), signal);
+      const current = ref.job!;
+      current.bytesDone = (current.bytesDone ?? 0) + f.size;
+      if (skipped) current.skipped = (current.skipped ?? 0) + 1;
+    },
+    undefined,
+    async (j) => {
+      // 取消：清掉本次目标残留的 .part 临时文件；已完成的正式文件保留（那是用户要的数据）
+      let cleared = 0;
+      for (const target of targets.values()) {
+        if (await rm(`${target}.part`, { force: true }).then(() => true, () => false)) cleared++;
+      }
+      j.errors.push({ key: '', message: `已取消：清理了 ${cleared} 个未完成的临时文件，已下载完成的文件保留` });
+    },
+  );
   ref.job = job;
   job.bytesTotal = plan.totalBytes;
   job.bytesDone = 0;

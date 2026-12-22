@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ClipboardList, FileText, Info, Loader2, LockKeyhole, Send, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Check, ClipboardList, FileText, Info, Loader2, LockKeyhole, Send, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { assemblePublishItems } from '../../shared/delivery';
 import type { JobState } from '../../shared/types';
@@ -88,6 +88,7 @@ export function AssemblyPanel({ bucket, initialPrefix, onClose }: { bucket: stri
   const [error, setError] = useState('');
   const [job, setJob] = useState<JobState | null>(null);
   const [copied, setCopied] = useState(false);
+  const [canceling, setCanceling] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -162,7 +163,21 @@ export function AssemblyPanel({ bucket, initialPrefix, onClose }: { bucket: stri
     }
   };
 
-  const done = job?.status === 'done';
+  const cancel = async () => {
+    if (!job || canceling) return;
+    if (!window.confirm('取消交付？将停止后续复制并清理本次已复制的交付副本；源数据不会改动。')) return;
+    setCanceling(true);
+    try {
+      setJob(await api.cancelJob(job.id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCanceling(false);
+    }
+  };
+
+  const done = job?.status === 'done' && !job.canceled;
+  const canceled = job?.canceled === true;
 
   return (
     <Modal title="交付清单 · 规则包组装" width="max-w-3xl" onClose={onClose}>
@@ -283,10 +298,17 @@ export function AssemblyPanel({ bucket, initialPrefix, onClose }: { bucket: stri
           <div className="flex items-center gap-2 border-t border-line pt-3">
             <Button variant="primary" disabled={vm.blocking.length > 0 || locked || done} onClick={() => void publish()}>
               {locked && !done ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-              {done ? '已发布' : locked ? '发布中…' : '确认无误，发布交付'}
+              {done ? '已发布' : canceled ? '已取消' : locked ? '发布中…' : '确认无误，发布交付'}
             </Button>
+            {job?.status === 'running' && (
+              <Button size="sm" variant="ghost" disabled={canceling || job.cancelRequested} onClick={() => void cancel()}>
+                <X size={13} />
+                {canceling ? '取消中…' : job.cancelRequested ? '正在取消…' : '取消交付'}
+              </Button>
+            )}
             <span className="text-xs text-faint">发布仅复制清单内对象到交付根，源数据不动</span>
             {done && <span className="flex items-center gap-1 text-xs text-accent"><Check size={13} />交付完成，可在「交付记录」查看链接</span>}
+            {canceled && <span className="flex items-center gap-1 text-xs text-warn"><AlertTriangle size={13} />已取消，已复制副本已清理</span>}
           </div>
         )}
       </div>

@@ -22,7 +22,7 @@ import { MAX_TAGS, UPLOAD_PART_MAX } from '../shared/types';
 import type { EndpointMode, ListRequest, ListResponse, RenameRequest, TagApplyRequest } from '../shared/types';
 import { config } from './config';
 import { renderGuide } from './guide';
-import { deliveryLinks, deliveryPageLink, getJob, startZip, listDeliveries, listJournal, startJob, startPublish, startRename, startUndo } from './jobs';
+import { cancelJob, deliveryLinks, deliveryPageLink, getJob, startZip, listDeliveries, listJournal, startJob, startPublish, startRename, startUndo } from './jobs';
 import { planLocalPull, startLocalPull } from './local-pull';
 import {
   AppError,
@@ -234,6 +234,9 @@ app.get('/api/jobs/:id', async (c) => {
   while (job.status === 'running' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
   return c.json(job);
 });
+
+/** 取消任务：停止取新项、中断可中止的传输，并清理已复制部分（交付副本 / 下载临时文件） */
+app.post('/api/jobs/:id/cancel', async (c) => c.json(cancelJob(c.req.param('id'))));
 
 /** 单个文件的签名下载链接，指向原文件，不复制 */
 app.post('/api/buckets/:bucket/link', async (c) => {

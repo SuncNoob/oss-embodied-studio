@@ -90,6 +90,10 @@ export interface JobState {
   bytesTotal?: number;
   /** pull 任务：本地已存在且大小相同而跳过的文件数 */
   skipped?: number;
+  /** 用户已请求取消，任务正在收尾（传输停止、清理已复制部分） */
+  cancelRequested?: boolean;
+  /** 任务确已取消（未跑完即中止）；与 status='done' 并存，前端据此显示「已取消」而非「完成」 */
+  canceled?: boolean;
 }
 
 export interface TagApplyRequest {

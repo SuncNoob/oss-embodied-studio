@@ -57,6 +57,7 @@ export const api = {
   rename: (bucket: string, items: { from: string; to: string }[]) =>
     request<JobState>(`${b(bucket)}/rename`, 'POST', { items }),
   job: (id: string) => request<JobState>(`/jobs/${id}`),
+  cancelJob: (id: string) => request<JobState>(`/jobs/${id}/cancel`, 'POST'),
   history: () => request<{ entries: JournalEntry[] }>('/history').then((r) => r.entries),
   undo: (id: string) => request<JobState>(`/history/${id}/undo`, 'POST'),
   rules: () => request<{ rules: SavedRule[] }>('/rules').then((r) => r.rules),

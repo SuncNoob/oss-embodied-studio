@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, HardDriveDownload, Info, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Check, HardDriveDownload, Info, Loader2, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JobState, PullPlan } from '../../shared/types';
 import { api, waitForJob } from './api';
@@ -15,6 +15,7 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
   const [job, setJob] = useState<JobState | null>(null);
+  const [canceling, setCanceling] = useState(false);
 
   // 打开时按默认前缀统计一次；改了输入就作废，点「统计」重新算
   useEffect(() => {
@@ -71,7 +72,21 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
     }
   };
 
-  const done = job?.status === 'done';
+  const cancel = async () => {
+    if (!job || canceling) return;
+    if (!window.confirm('取消下载？将停止后续传输并清理未完成的临时文件；已下载完成的文件会保留。')) return;
+    setCanceling(true);
+    try {
+      setJob(await api.cancelJob(job.id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCanceling(false);
+    }
+  };
+
+  const done = job?.status === 'done' && !job.canceled;
+  const canceled = job?.canceled === true;
   const downloaded = done ? job!.done - job!.failed - (job!.skipped ?? 0) : 0;
   const sep = root.includes('\\') ? '\\' : '/';
 
@@ -152,9 +167,24 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
             </div>
             <p className="flex flex-wrap items-center gap-x-2 text-xs text-faint">
               <Loader2 size={12} className="animate-spin" />
-              正在下载 {job!.done} / {job!.total} · {formatSize(job!.bytesDone ?? 0)} / {formatSize(job!.bytesTotal ?? 0)}
+              {job!.cancelRequested ? '正在取消…' : '正在下载'} {job!.done} / {job!.total} · {formatSize(job!.bytesDone ?? 0)} / {formatSize(job!.bytesTotal ?? 0)}
               {job!.skipped ? ` · 已跳过 ${job!.skipped}` : ''}
               {job!.failed ? ` · 失败 ${job!.failed}` : ''}
+            </p>
+            <Button size="sm" variant="ghost" disabled={canceling || job!.cancelRequested} onClick={() => void cancel()}>
+              <X size={13} />
+              {canceling ? '取消中…' : job!.cancelRequested ? '正在取消…' : '取消下载'}
+            </Button>
+          </div>
+        )}
+
+        {/* 取消结果 */}
+        {canceled && (
+          <div className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-dim">
+            <p className="flex items-center gap-1.5 text-warn">
+              <AlertTriangle size={14} />
+              下载已取消：未完成的临时文件已清理，已完成的文件保留在
+              <code className="font-mono text-fg">{plan?.target}</code>
             </p>
           </div>
         )}

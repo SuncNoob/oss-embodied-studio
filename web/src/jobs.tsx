@@ -73,6 +73,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     async (label, start, onDone) => {
       const toast = blank(label);
       setToasts((list) => [...list, toast]);
+      let serverJobId: string | null = null;
       const show = (job: JobState) =>
         patch(toast.id, {
           running: job.status === 'running',
@@ -85,13 +86,29 @@ export function JobsProvider({ children }: { children: ReactNode }) {
         });
       try {
         const job = await start();
+        serverJobId = job.id;
+        // 服务端任务可取消：点按钮调用 cancel 接口，轮询会在任务收尾后看到 canceled
+        patch(toast.id, {
+          cancel: () => {
+            if (!serverJobId) return;
+            void api
+              .cancelJob(serverJobId)
+              .then((c) => patch(toast.id, { running: c.status === 'running' }))
+              .catch((err: Error) => patch(toast.id, { error: err.message }));
+          },
+        });
         show(job);
         const done = await waitForJob(job, show);
         show(done);
+        if (done.canceled) {
+          patch(toast.id, { running: false, cancel: undefined, error: '已取消：已完成的改动保留，未执行的不再进行' });
+          return;
+        }
+        patch(toast.id, { cancel: undefined });
         onDone?.(done);
         settle(toast.id, done.failed === 0 && !done.journalId);
       } catch (err) {
-        patch(toast.id, { running: false, error: (err as Error).message });
+        patch(toast.id, { running: false, cancel: undefined, error: (err as Error).message });
       }
     },
     [patch, settle],

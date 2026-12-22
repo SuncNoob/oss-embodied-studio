@@ -4,16 +4,33 @@ import type { PublishItem } from '../shared/delivery';
 import { renderDeliveryPage } from '../shared/delivery-page';
 import { invalidKeyReason } from '../shared/rules';
 import type { DeliveryLinks, DeliverySummary, JobState, JournalEntry } from '../shared/types';
-import { AppError, copyWorker, listAllKeys, pool, putGenerated, queryTags, renameWorker, signLinks } from './oss';
+import { AppError, cleanupDeliveryWorker, copyWorker, listAllKeys, pool, putGenerated, queryTags, renameWorker, signLinks } from './oss';
 import { listJson, readJson, writeJson } from './store';
 import { packZip } from './zip';
 
 const jobs = new Map<string, JobState>();
+/** 每个运行中任务的取消控制器；取消时 abort，让可中断的传输（如下载流）立即停下 */
+const controllers = new Map<string, AbortController>();
 const JOB_TTL_MS = 60 * 60 * 1000;
 const MAX_ERRORS = 200;
 
 export function getJob(id: string): JobState | undefined {
   return jobs.get(id);
+}
+
+/**
+ * 请求取消一个任务。立即置标记让 pool 不再取新项、中断可中止的传输；
+ * 正在进行的单项会自然结束，随后收尾（跳过 finish），并调用可选的 onCancel 清理已复制部分。
+ * 幂等：重复调用、或对已结束任务调用都安全。
+ */
+export function cancelJob(id: string): JobState {
+  const job = jobs.get(id);
+  if (!job) throw new AppError('任务不存在或已过期', 404, 'NotFound');
+  if (job.status === 'running' && !job.cancelRequested) {
+    job.cancelRequested = true;
+    controllers.get(id)?.abort();
+  }
+  return job;
 }
 
 function errorMessage(err: unknown): string {
@@ -23,34 +40,53 @@ function errorMessage(err: unknown): string {
   return e.message || String(err);
 }
 
-/** 启动一个后台任务并立刻返回；前端轮询进度 */
+/**
+ * 启动一个后台任务并立刻返回；前端轮询进度。
+ * worker 拿到 signal：可中断的传输（如下载流）应监听它，取消时立即释放。
+ * 取消时 pool 不再取新项、finish 不执行（不会写交付记录/日志），改由 onCancel 清理已复制部分。
+ */
 export function startJob<T>(
   kind: JobState['kind'],
   items: T[],
   concurrency: number,
   keyOf: (item: T) => string,
-  worker: (item: T) => Promise<void>,
+  worker: (item: T, signal: AbortSignal) => Promise<void>,
   finish?: (job: JobState, succeeded: T[]) => Promise<void>,
+  onCancel?: (job: JobState, succeeded: T[]) => Promise<void>,
 ): JobState {
   const job: JobState = { id: randomUUID(), kind, status: 'running', total: items.length, done: 0, failed: 0, errors: [] };
   jobs.set(job.id, job);
+  const controller = new AbortController();
+  controllers.set(job.id, controller);
   const succeeded: T[] = [];
   void pool(items, concurrency, async (item) => {
     try {
-      await worker(item);
+      await worker(item, controller.signal);
       succeeded.push(item);
     } catch (err) {
       job.failed++;
       if (job.errors.length < MAX_ERRORS) job.errors.push({ key: keyOf(item), message: errorMessage(err) });
     }
     job.done++;
-  })
-    .then(() => finish?.(job, succeeded))
+  }, () => controller.signal.aborted)
+    .then(async () => {
+      if (controller.signal.aborted) {
+        job.canceled = true;
+        try {
+          await onCancel?.(job, succeeded);
+        } catch (err) {
+          job.errors.push({ key: '', message: `清理失败：${errorMessage(err)}` });
+        }
+      } else {
+        await finish?.(job, succeeded);
+      }
+    })
     .catch((err) => {
       job.errors.push({ key: '', message: errorMessage(err) });
     })
     .finally(() => {
       job.status = 'done';
+      controllers.delete(job.id);
       setTimeout(() => jobs.delete(job.id), JOB_TTL_MS).unref();
     });
   return job;
@@ -200,6 +236,13 @@ export async function startPublish(bucket: string, rawPrefix: string, items: Pub
       };
       await writeJson(`deliveries/${delivery.id}.json`, delivery);
       job.deliveryId = delivery.id;
+    },
+    async (job) => {
+      // 取消：删掉本次已复制到 delivery 的副本（只删 copied 记录的 to，不写交付记录、不碰源）
+      if (copied.length === 0) return;
+      const cleanup = await cleanupDeliveryWorker(bucket);
+      await cleanup(copied.map((f) => f.key));
+      job.errors.push({ key: '', message: `已取消：清理了 ${copied.length} 个已复制的交付副本，源数据未改动` });
     },
   );
 }

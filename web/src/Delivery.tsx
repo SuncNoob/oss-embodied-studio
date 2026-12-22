@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Download, File, FileArchive, Folder, Link2, Loader2, PackageCheck, Send, Undo2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Download, File, FileArchive, Folder, Link2, Loader2, PackageCheck, Send, Undo2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GENERATED_DIR, LINK_EXPIRY_MAX, LINK_EXPIRY_OPTIONS, defaultDeliveryPrefix, normalizeDeliveryPrefix } from '../../shared/delivery';
 import { buildTree, resolveTree, toggleInclude } from '../../shared/publish-tree';
@@ -240,6 +240,7 @@ export function PublishDialog({
   const [input, setInput] = useState(() => defaultDeliveryPrefix());
   const [job, setJob] = useState<JobState | null>(null);
   const [error, setError] = useState('');
+  const [canceling, setCanceling] = useState(false);
   const [state, setState] = useState<TreeState>({ renames: {}, include: {} });
   /** 收起的文件夹 */
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -300,6 +301,19 @@ export function PublishDialog({
     }
   };
 
+  const cancel = async () => {
+    if (!job || canceling) return;
+    if (!window.confirm('取消交付？将停止后续复制并清理本次已复制的交付副本；源数据不会改动。')) return;
+    setCanceling(true);
+    try {
+      setJob(await api.cancelJob(job.id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCanceling(false);
+    }
+  };
+
   if (job?.status === 'done' && job.deliveryId && prefix) {
     return (
       <Modal title="交付链接" width="max-w-2xl" onClose={onClose}>
@@ -328,6 +342,12 @@ export function PublishDialog({
             {running ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
             {running ? `${job.done} / ${job.total}` : exact ? `发布 ${resolved.files.toLocaleString()} 个文件` : '发布'}
           </Button>
+          {running && (
+            <Button variant="ghost" disabled={canceling || job?.cancelRequested} onClick={() => void cancel()}>
+              <X size={14} />
+              {canceling ? '取消中…' : job?.cancelRequested ? '正在取消…' : '取消交付'}
+            </Button>
+          )}
         </>
       }
     >
@@ -424,9 +444,18 @@ export function PublishDialog({
           )}
         </section>
         {running && (
-          <div className="h-1 overflow-hidden rounded-full bg-raised">
-            <div className="h-full bg-accent transition-[width]" style={{ width: `${(job.done / Math.max(job.total, 1)) * 100}%` }} />
+          <div className="space-y-1.5">
+            <div className="h-1 overflow-hidden rounded-full bg-raised">
+              <div className="h-full bg-accent transition-[width]" style={{ width: `${(job.done / Math.max(job.total, 1)) * 100}%` }} />
+            </div>
+            {job.cancelRequested && <p className="text-xs text-warn">正在取消：停止后续复制并清理已复制副本…</p>}
           </div>
+        )}
+        {job?.canceled && (
+          <p className="flex items-center gap-1.5 text-xs text-warn">
+            <AlertTriangle size={14} />
+            交付已取消：本次已复制副本已清理，源数据未改动。
+          </p>
         )}
         {job?.status === 'done' && <FailedList job={job} />}
         {!prefix && <p className="text-xs text-danger">交付目录无效</p>}

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { JobState } from '../shared/types';
+import { cancelJob } from './jobs';
 import { planLocalPull, startLocalPull } from './local-pull';
 import type { PullDeps } from './local-pull';
 import { AppError } from './oss';
@@ -229,5 +230,28 @@ describe('下载执行', () => {
     expect(job.done).toBe(12);
     expect(job.bytesDone).toBe(48);
     expect(job.bytesTotal).toBe(48);
+  });
+
+  it('下载中途取消：标记 canceled、无 .part 残留、已完成文件保留', async () => {
+    const files = Array.from({ length: 40 }, (_, i) => ({ key: `p/f${String(i).padStart(2, '0')}.bin`, size: 4 }));
+    const downloader: PullDeps['downloader'] = async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return { stream: Readable.from([Buffer.from('abcd')]) };
+    };
+    const job = await startLocalPull('bucket', 'p/', '', { root: dir, lister: listerOf(files), downloader });
+    // 跑几个文件后取消
+    for (let i = 0; i < 200 && job.done < 4; i++) await new Promise((r) => setTimeout(r, 5));
+    cancelJob(job.id);
+    await waitDone(job);
+
+    expect(job.canceled).toBe(true);
+    expect(job.done).toBeLessThan(40);
+    // 没有任何 .part 残留
+    const { globSync } = await import('node:fs');
+    const parts = globSync('**/*.part', { cwd: dir });
+    expect(parts.length).toBe(0);
+    // 已完成的文件确实落盘了（至少一个）
+    const done = globSync('**/*.bin', { cwd: dir });
+    expect(done.length).toBeGreaterThanOrEqual(1);
   });
 });

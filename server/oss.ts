@@ -350,10 +350,18 @@ export async function listObjects(bucket: string, req: ListRequest): Promise<Lis
   return { objects, folders, nextToken: token, scanned };
 }
 
-export async function pool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
+export async function pool<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+  shouldStop?: () => boolean,
+): Promise<void> {
   let next = 0;
   const run = async () => {
-    while (next < items.length) await worker(items[next++]!);
+    while (next < items.length) {
+      if (shouldStop?.()) return;
+      await worker(items[next++]!);
+    }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, run));
 }
@@ -447,6 +455,20 @@ export async function renameWorker(bucket: string): Promise<(from: string, to: s
 export async function copyWorker(bucket: string): Promise<(from: string, to: string) => Promise<number>> {
   const client = await bucketClient(bucket);
   return (from, to) => copyObject(client, bucket, from, to);
+}
+
+/**
+ * 交付取消时清理已复制的副本：只删 delivery/ 下的对象，绝不碰源目录。
+ * 传入的 key 必须落在 delivery/<池>/<项目>/ 之下，否则拒绝（双保险，防止误删）。
+ */
+export async function cleanupDeliveryWorker(bucket: string): Promise<(keys: string[]) => Promise<void>> {
+  const client = await bucketClient(bucket);
+  return async (keys) => {
+    for (const key of keys) {
+      if (!/^delivery\/[^/]+\/[^/]+\/.+/.test(key)) throw new AppError(`拒绝清理非交付路径：${key}`);
+      await client.delete(key);
+    }
+  };
 }
 
 /** 列出前缀下的全部文件（不含目录占位对象）；超过 limit 个时报错，避免一次交付失控 */
