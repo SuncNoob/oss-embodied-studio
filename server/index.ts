@@ -275,22 +275,36 @@ app.post('/api/deliveries/:id/page', async (c) => {
 });
 
 /** 「下载到本机」的请求体：OSS 前缀 + 本地子目录（可选） */
-function parsePullBody(body: { prefix?: unknown; sub?: unknown }): { prefix: string; sub: string } {
+function parsePullBody(body: { prefix?: unknown; sub?: unknown; items?: unknown }): {
+  prefix: string;
+  sub: string;
+  items?: { key: string; size: number }[];
+} {
   if (typeof body.prefix !== 'string') throw new AppError('prefix 要是字符串');
   if (body.sub !== undefined && typeof body.sub !== 'string') throw new AppError('sub 要是字符串');
-  return { prefix: body.prefix, sub: body.sub ?? '' };
+  let items: { key: string; size: number }[] | undefined;
+  if (body.items !== undefined) {
+    if (!Array.isArray(body.items)) throw new AppError('items 要是数组');
+    items = body.items.map((it: unknown) => {
+      if (!it || typeof it !== 'object') throw new AppError('选中的文件项无效');
+      const o = it as { key?: unknown; size?: unknown };
+      if (typeof o.key !== 'string' || typeof o.size !== 'number') throw new AppError('选中的文件项需要 key 和 size');
+      return { key: o.key, size: o.size };
+    });
+  }
+  return { prefix: body.prefix, sub: body.sub ?? '', items };
 }
 
 /** 只读预演：列出会下载的文件和总大小，不改动 OSS */
 app.post('/api/buckets/:bucket/pull-local/plan', async (c) => {
-  const { prefix, sub } = parsePullBody(await c.req.json());
-  return c.json(await planLocalPull(c.req.param('bucket'), prefix, sub));
+  const { prefix, sub, items } = parsePullBody(await c.req.json());
+  return c.json(await planLocalPull(c.req.param('bucket'), prefix, sub, {}, items));
 });
 
 /** 开始下载到运行本服务的机器；进度用 GET /api/jobs/:id 查 */
 app.post('/api/buckets/:bucket/pull-local', async (c) => {
-  const { prefix, sub } = parsePullBody(await c.req.json());
-  const job = await startLocalPull(c.req.param('bucket'), prefix, sub);
+  const { prefix, sub, items } = parsePullBody(await c.req.json());
+  const job = await startLocalPull(c.req.param('bucket'), prefix, sub, {}, items);
   return c.json({ jobId: job.id });
 });
 

@@ -255,3 +255,56 @@ describe('下载执行', () => {
     expect(done.length).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe('选中文件下载（items 模式）', () => {
+  const forbidLister: PullDeps['lister'] = async () => {
+    throw new Error('选中模式不应列举整个前缀');
+  };
+
+  it('只按传入的 key 生成预演，不列举整个前缀', async () => {
+    const items = [
+      { key: 'p/a.mp4', size: 10 },
+      { key: 'p/sub/b.bin', size: 5 },
+      { key: 'p/a.mp4', size: 10 }, // 重复项去重
+      { key: 'p/_download/page.html', size: 3 }, // 生成物排除
+    ];
+    const plan = await planLocalPull('bucket', 'p/', '', { root: dir, lister: forbidLister }, items);
+    expect(plan.files.map((f) => f.key)).toEqual(['p/a.mp4', 'p/sub/b.bin']);
+    expect(plan.files.map((f) => f.rel)).toEqual(['a.mp4', 'sub/b.bin']);
+    expect(plan.totalBytes).toBe(15);
+  });
+
+  it('只下载选中的文件，同前缀其他文件不落盘', async () => {
+    const opened: string[] = [];
+    const downloader: PullDeps['downloader'] = async (_bucket, key) => {
+      opened.push(key);
+      return { stream: Readable.from([Buffer.from('abcd')]) };
+    };
+    const job = await startLocalPull(
+      'bucket',
+      'p/',
+      'only',
+      { root: dir, lister: forbidLister, downloader },
+      [
+        { key: 'p/a.mp4', size: 4 },
+        { key: 'p/sub/b.bin', size: 4 },
+      ],
+    );
+    await waitDone(job);
+    expect(job.failed).toBe(0);
+    expect(job.done).toBe(2);
+    expect(opened.sort()).toEqual(['p/a.mp4', 'p/sub/b.bin']);
+    expect(await readFile(path.join(dir, 'only', 'a.mp4'), 'utf8')).toBe('abcd');
+    expect(await readFile(path.join(dir, 'only', 'sub', 'b.bin'), 'utf8')).toBe('abcd');
+    expect(await exists(path.join(dir, 'only', 'other.mp4'))).toBe(false);
+  });
+
+  it('拒绝不在当前前缀下的 key 与非法 size', async () => {
+    await expect(
+      planLocalPull('bucket', 'p/', '', { root: dir, lister: forbidLister }, [{ key: 'q/a.mp4', size: 4 }]),
+    ).rejects.toThrow('不在当前目录');
+    await expect(
+      planLocalPull('bucket', 'p/', '', { root: dir, lister: forbidLister }, [{ key: 'p/a.mp4', size: -1 }]),
+    ).rejects.toThrow('文件大小无效');
+  });
+});

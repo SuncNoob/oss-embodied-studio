@@ -1,12 +1,26 @@
 import { AlertTriangle, Check, HardDriveDownload, Info, Loader2, RefreshCw, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import type { JobState, PullPlan } from '../../shared/types';
+import { useEffect, useRef, useState } from 'react';
+import type { JobState, PullKeyItem, PullPlan } from '../../shared/types';
 import { api, waitForJob } from './api';
 import { formatSize } from './lib';
 import { Button, Input, Label, Modal } from './ui';
 
-/** 下载到本机：把 OSS 前缀下的全部文件流式落盘到运行 Studio 的这台机器 */
-export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: string; initialPrefix: string; onClose: () => void }) {
+/**
+ * 下载到本机：
+ * - 传 items（选中文件）：只下载这些文件，打开即自动开始
+ * - 不传 items：按 OSS 前缀统计全部文件，人工确认后开始
+ */
+export function LocalPullDialog({
+  bucket,
+  initialPrefix,
+  items,
+  onClose,
+}: {
+  bucket: string;
+  initialPrefix: string;
+  items?: PullKeyItem[];
+  onClose: () => void;
+}) {
   const [prefix, setPrefix] = useState(initialPrefix);
   const [sub, setSub] = useState('');
   const [plan, setPlan] = useState<PullPlan | null>(null);
@@ -16,26 +30,44 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
   const [error, setError] = useState('');
   const [job, setJob] = useState<JobState | null>(null);
   const [canceling, setCanceling] = useState(false);
+  const startedOnce = useRef(false);
 
-  // 打开时按默认前缀统计一次；改了输入就作废，点「统计」重新算
+  // 选中模式：预演后直接启动下载；前缀模式：只统计一次，等用户点「开始下载」
   useEffect(() => {
     let live = true;
     setPlanning(true);
     api
-      .pullLocalPlan(bucket, initialPrefix, '')
-      .then(
-        (p) => {
+      .pullLocalPlan(bucket, initialPrefix, '', items)
+      .then(async (p) => {
+        if (!live) return;
+        setPlan(p);
+        setRoot(p.root);
+        setPlanning(false);
+        if (!items || startedOnce.current) return;
+        startedOnce.current = true;
+        setStarting(true);
+        try {
+          const jobId = await api.pullLocalStart(bucket, initialPrefix, '', items);
+          const started = await api.job(jobId);
           if (!live) return;
-          setPlan(p);
-          setRoot(p.root);
-        },
-        (err: Error) => live && setError(err.message),
-      )
-      .finally(() => live && setPlanning(false));
+          setJob(started);
+          await waitForJob(started, setJob);
+        } catch (err) {
+          if (live) setError((err as Error).message);
+        } finally {
+          if (live) setStarting(false);
+        }
+      })
+      .catch((err: Error) => {
+        if (live) setError(err.message);
+      })
+      .finally(() => {
+        if (live) setPlanning(false);
+      });
     return () => {
       live = false;
     };
-  }, [bucket, initialPrefix]);
+  }, [bucket, initialPrefix, items]);
 
   const running = job?.status === 'running';
   const locked = job !== null;
@@ -46,7 +78,7 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
     setError('');
     setPlan(null);
     try {
-      const p = await api.pullLocalPlan(bucket, prefix, sub);
+      const p = await api.pullLocalPlan(bucket, prefix, sub, items);
       setPlan(p);
       setRoot(p.root);
     } catch (err) {
@@ -61,7 +93,7 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
     setStarting(true);
     setError('');
     try {
-      const jobId = await api.pullLocalStart(bucket, prefix, sub);
+      const jobId = await api.pullLocalStart(bucket, prefix, sub, items);
       const started = await api.job(jobId);
       setJob(started);
       await waitForJob(started, setJob);
@@ -91,64 +123,84 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
   const sep = root.includes('\\') ? '\\' : '/';
 
   return (
-    <Modal title="下载到本机" width="max-w-xl" onClose={onClose}>
+    <Modal title={items ? '下载选中文件' : '下载到本机'} width="max-w-xl" onClose={onClose}>
       <div className="space-y-4">
         {/* 与 zip 交付的区别 */}
         <div className="flex gap-2 rounded-lg border border-line bg-bg px-3 py-2 text-xs">
           <Info size={14} className="mt-0.5 shrink-0" />
           <div className="text-dim">
-            把前缀下的全部文件流式下载到<b className="text-fg">运行 Studio 的这台机器</b>：不产生 OSS 副本、不占额外存储，内网 endpoint 下免流量。本地已存在且大小相同的文件自动跳过，目录里的 `_download/` 不下载。
+            {items ? (
+              <>
+                只下载<b className="text-fg">选中的 {items.length.toLocaleString()} 个文件</b>到
+                <b className="text-fg">运行 Studio 的这台机器</b>
+                ：不产生 OSS 副本、不占额外存储，内网 endpoint 下免流量。本地已存在且大小相同的文件自动跳过。
+              </>
+            ) : (
+              <>
+                把前缀下的全部文件流式下载到<b className="text-fg">运行 Studio 的这台机器</b>
+                ：不产生 OSS 副本、不占额外存储，内网 endpoint 下免流量。本地已存在且大小相同的文件自动跳过，目录里的 `_download/` 不下载。
+              </>
+            )}
           </div>
         </div>
 
-        <section>
-          <Label>OSS 前缀</Label>
-          <div className="flex items-center gap-1.5">
-            <span className="shrink-0 font-mono text-xs text-faint">{bucket}/</span>
-            <Input
-              mono
-              aria-label="OSS 前缀"
-              placeholder="delivery/20261112-1630/"
-              value={prefix}
-              disabled={locked}
-              onChange={(e) => {
-                setPrefix(e.target.value);
-                setPlan(null);
-              }}
-            />
-          </div>
-        </section>
+        {!items && (
+          <section>
+            <Label>OSS 前缀</Label>
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 font-mono text-xs text-faint">{bucket}/</span>
+              <Input
+                mono
+                aria-label="OSS 前缀"
+                placeholder="delivery/20261112-1630/"
+                value={prefix}
+                disabled={locked}
+                onChange={(e) => {
+                  setPrefix(e.target.value);
+                  setPlan(null);
+                }}
+              />
+            </div>
+          </section>
+        )}
 
-        <section>
-          <Label>本地目录（下载根目录下的子目录，可留空）</Label>
-          <div className="flex items-center gap-1.5">
-            <span className="max-w-52 shrink-0 truncate font-mono text-xs text-faint" title={root}>
-              {root ? root + sep : '…'}
-            </span>
-            <Input
-              mono
-              aria-label="本地子目录"
-              placeholder="直接放根目录"
-              value={sub}
-              disabled={locked}
-              onChange={(e) => {
-                setSub(e.target.value);
-                setPlan(null);
-              }}
-            />
-          </div>
-          {plan && (
-            <p className="mt-1.5 break-all text-xs text-faint">
-              落盘到 <code className="font-mono text-dim">{plan.target}</code>
-            </p>
-          )}
-        </section>
+        {!items && (
+          <section>
+            <Label>本地目录（下载根目录下的子目录，可留空）</Label>
+            <div className="flex items-center gap-1.5">
+              <span className="max-w-52 shrink-0 truncate font-mono text-xs text-faint" title={root}>
+                {root ? root + sep : '…'}
+              </span>
+              <Input
+                mono
+                aria-label="本地子目录"
+                placeholder="直接放根目录"
+                value={sub}
+                disabled={locked}
+                onChange={(e) => {
+                  setSub(e.target.value);
+                  setPlan(null);
+                }}
+              />
+            </div>
+            {plan && (
+              <p className="mt-1.5 break-all text-xs text-faint">
+                落盘到 <code className="font-mono text-dim">{plan.target}</code>
+              </p>
+            )}
+          </section>
+        )}
+        {items && plan && (
+          <p className="break-all text-xs text-faint">
+            落盘到 <code className="font-mono text-dim">{plan.target}</code>
+          </p>
+        )}
 
         {/* 预演结果 */}
         {planning && (
           <p className="flex items-center gap-1.5 text-xs text-faint">
             <Loader2 size={12} className="animate-spin" />
-            正在统计前缀下的文件
+            {items ? '正在准备选中文件…' : '正在统计前缀下的文件'}
           </p>
         )}
         {plan && (
@@ -216,17 +268,22 @@ export function LocalPullDialog({ bucket, initialPrefix, onClose }: { bucket: st
           </div>
         )}
 
-        <div className="flex items-center gap-2 border-t border-line pt-3">
-          <Button disabled={planning || locked} onClick={() => void planFiles()}>
-            {planning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-            {planning ? '统计中…' : '统计'}
-          </Button>
-          <Button variant="primary" disabled={!plan || plan.files.length === 0 || locked} onClick={() => void start()}>
-            {running || starting ? <Loader2 size={14} className="animate-spin" /> : <HardDriveDownload size={14} />}
-            {running ? '下载中…' : done ? '已下载' : starting ? '启动中…' : '开始下载'}
-          </Button>
-          <span className="text-xs text-faint">只从 OSS 读取，不改动云端文件</span>
-        </div>
+        {!items && (
+          <div className="flex items-center gap-2 border-t border-line pt-3">
+            <Button disabled={planning || locked} onClick={() => void planFiles()}>
+              {planning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+              {planning ? '统计中…' : '统计'}
+            </Button>
+            <Button variant="primary" disabled={!plan || plan.files.length === 0 || locked} onClick={() => void start()}>
+              {running || starting ? <Loader2 size={14} className="animate-spin" /> : <HardDriveDownload size={14} />}
+              {running ? '下载中…' : done ? '已下载' : starting ? '启动中…' : '开始下载'}
+            </Button>
+            <span className="text-xs text-faint">只从 OSS 读取，不改动云端文件</span>
+          </div>
+        )}
+        {items && !planning && !job && !error && (
+          <p className="border-t border-line pt-3 text-xs text-faint">正在启动下载…</p>
+        )}
       </div>
     </Modal>
   );

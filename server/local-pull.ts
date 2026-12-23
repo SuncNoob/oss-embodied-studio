@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { GENERATED_DIR, normalizeDeliveryPrefix } from '../shared/delivery';
-import type { JobState, PullPlan, PullPlanFile } from '../shared/types';
+import type { JobState, PullKeyItem, PullPlan, PullPlanFile } from '../shared/types';
 import { config } from './config';
 import { startJob } from './jobs';
 import { AppError, listObjects, openObject } from './oss';
@@ -86,11 +86,37 @@ async function defaultLister(bucket: string, prefix: string): Promise<{ key: str
   return files;
 }
 
+/** 选中文件模式：直接用前端传入的 key/size 构造待下载列表，不列举整个前缀 */
+function selectedFiles(prefix: string, items: PullKeyItem[]): { key: string; size: number }[] {
+  if (items.length > PULL_LIMIT) throw new AppError(`一次最多下载 ${PULL_LIMIT.toLocaleString()} 个文件`);
+  const seen = new Set<string>();
+  const files: { key: string; size: number }[] = [];
+  for (const item of items) {
+    if (!item || typeof item.key !== 'string' || !item.key.trim()) throw new AppError('选中的文件路径无效', 400, 'InvalidKey');
+    if (typeof item.size !== 'number' || !Number.isFinite(item.size) || item.size < 0) {
+      throw new AppError(`${item.key}：文件大小无效`, 400, 'InvalidSize');
+    }
+    const key = item.key;
+    if (GENERATED_DIR.test(key)) continue;
+    if (prefix && !key.startsWith(prefix)) throw new AppError(`${key}：不在当前目录 ${prefix} 下`, 400, 'InvalidKey');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    files.push({ key, size: item.size });
+  }
+  return files;
+}
+
 /**
  * 「下载到本机」的只读预演：列出前缀下的全部文件（排除 `_download/` 生成的下载页和 zip），
- * 算出每个文件的本地相对路径和总大小，不下载、不改动 OSS。
+ * 或按传入的 items 只算选中文件；算出每个文件的本地相对路径和总大小，不下载、不改动 OSS。
  */
-export async function planLocalPull(bucket: string, rawPrefix: string, sub = '', deps: PullDeps = {}): Promise<PullPlan> {
+export async function planLocalPull(
+  bucket: string,
+  rawPrefix: string,
+  sub = '',
+  deps: PullDeps = {},
+  items?: PullKeyItem[],
+): Promise<PullPlan> {
   const root = path.resolve(deps.root ?? config.localDownloadRoot);
   const trimmed = rawPrefix.trim();
   const prefix = trimmed === '' ? '' : normalizeDeliveryPrefix(trimmed);
@@ -99,7 +125,7 @@ export async function planLocalPull(bucket: string, rawPrefix: string, sub = '',
   if (!insideRoot(target, root)) throw new AppError('目标目录超出了下载根目录', 400, 'InvalidPath');
 
   const lister = deps.lister ?? defaultLister;
-  const listed = (await lister(bucket, prefix)).filter((f) => !GENERATED_DIR.test(f.key));
+  const listed = items ? selectedFiles(prefix, items) : (await lister(bucket, prefix)).filter((f) => !GENERATED_DIR.test(f.key));
   if (listed.length > PULL_LIMIT) throw new AppError(`目录里的文件超过 ${PULL_LIMIT.toLocaleString()} 个，请分批下载`);
 
   const files: PullPlanFile[] = [];
@@ -151,8 +177,14 @@ async function saveObject(
  * 开始下载：后台任务逐个流式落盘（并发 3），进度走现有的 GET /api/jobs/:id。
  * 每个文件完成后更新 done / bytesDone / skipped；单个文件失败记入 failed 与 errors，其它文件继续。
  */
-export async function startLocalPull(bucket: string, rawPrefix: string, sub = '', deps: PullDeps = {}): Promise<JobState> {
-  const plan = await planLocalPull(bucket, rawPrefix, sub, deps);
+export async function startLocalPull(
+  bucket: string,
+  rawPrefix: string,
+  sub = '',
+  deps: PullDeps = {},
+  items?: PullKeyItem[],
+): Promise<JobState> {
+  const plan = await planLocalPull(bucket, rawPrefix, sub, deps, items);
   if (plan.files.length === 0) throw new AppError('没有要下载的文件');
   const download = deps.downloader ?? ((b: string, k: string) => openObject(b, k));
   const targets = new Map<string, string>();

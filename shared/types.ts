@@ -151,6 +151,12 @@ export interface PullPlanFile {
   size: number;
 }
 
+/** 「下载选中文件」时前端传入的待下载项（key 来自列表，size 用于进度与同大小跳过） */
+export interface PullKeyItem {
+  key: string;
+  size: number;
+}
+
 /** 「下载到本机」的只读预演结果 */
 export interface PullPlan {
   /** 本地下载根目录（LOCAL_DOWNLOAD_ROOT） */
